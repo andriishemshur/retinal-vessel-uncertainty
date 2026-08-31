@@ -18,6 +18,8 @@ reintroduce the bug.
 from __future__ import annotations
 
 import random
+from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 
@@ -115,3 +117,106 @@ def assert_disjoint(split: Split) -> None:
             overlap = parts[a] & parts[b]
             if overlap:
                 raise AssertionError(f"{a} and {b} share images: {sorted(overlap)}")
+
+
+def holdout_test(
+    groups: Mapping[str, str],
+    *,
+    test_fraction: float = 0.3,
+    seed: int = 0,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Carve a stratified test set off the top, once.
+
+    HRF ships no official test split, and the 2024 study made one by moving files
+    into a second folder by hand -- which means nobody can tell which images it
+    contained. Here the test set is a pure function of (ids, fraction, seed), so
+    it is recoverable from the manifest alone.
+
+    Stratified because HRF's 45 images are 15 healthy, 15 diabetic-retinopathy
+    and 15 glaucoma. An unstratified draw of 14 test images can easily take 8
+    glaucoma cases and 2 healthy ones, and the test set then measures a different
+    population than the training set.
+
+    Returns:
+        (dev_ids, test_ids). `dev_ids` is what may be split into train and val;
+        `test_ids` must not be touched until final evaluation.
+    """
+    if not 0.0 < test_fraction < 1.0:
+        raise ValueError(f"test_fraction must be in (0, 1), got {test_fraction}")
+
+    by_group: dict[str, list[str]] = defaultdict(list)
+    for image_id, group in sorted(groups.items()):
+        by_group[group].append(image_id)
+
+    dev: list[str] = []
+    test: list[str] = []
+    for offset, (group, ids) in enumerate(sorted(by_group.items())):
+        # Derive the per-group seed from the group's position in sorted order,
+        # never from hash(group): Python randomises string hashing per process,
+        # so a hash-derived seed would give a different test set on every run.
+        rng = random.Random(seed * 1000 + offset)
+        shuffled = sorted(ids)
+        rng.shuffle(shuffled)
+        n_test = max(1, round(len(shuffled) * test_fraction))
+        if n_test >= len(shuffled):
+            raise ValueError(f"test_fraction leaves no development images in group {group!r}")
+        test.extend(shuffled[:n_test])
+        dev.extend(shuffled[n_test:])
+
+    return tuple(sorted(dev)), tuple(sorted(test))
+
+
+def _apportion(total: int, sizes: list[int]) -> list[int]:
+    """Split `total` across buckets proportionally to `sizes` (largest remainder)."""
+    pool = sum(sizes)
+    if pool == 0:
+        return [0] * len(sizes)
+    exact = [total * s / pool for s in sizes]
+    floors = [int(e) for e in exact]
+    remainder = total - sum(floors)
+    order = sorted(range(len(sizes)), key=lambda i: exact[i] - floors[i], reverse=True)
+    for i in order[:remainder]:
+        floors[i] += 1
+    return floors
+
+
+def split_images_stratified(
+    groups: Mapping[str, str],
+    *,
+    val_fraction: float = 0.2,
+    n_labeled: int | None = None,
+    seed: int = 0,
+) -> Split:
+    """Image-level train/val split that preserves each group's proportions.
+
+    Each group is split independently by `split_images`, so the nesting property
+    of labeled subsets survives within every group, and the validation set keeps
+    the same clinical composition as the training set.
+    """
+    by_group: dict[str, list[str]] = defaultdict(list)
+    for image_id, group in sorted(groups.items()):
+        by_group[group].append(image_id)
+
+    ordered_groups = sorted(by_group)
+    sizes = [len(by_group[g]) for g in ordered_groups]
+    quotas = (
+        _apportion(n_labeled, sizes) if n_labeled is not None else [None] * len(ordered_groups)
+    )
+
+    labeled: list[str] = []
+    unlabeled: list[str] = []
+    val: list[str] = []
+    for group, quota in zip(ordered_groups, quotas, strict=True):
+        part = split_images(
+            by_group[group], val_fraction=val_fraction, n_labeled=quota, seed=seed
+        )
+        labeled.extend(part.train_labeled)
+        unlabeled.extend(part.train_unlabeled)
+        val.extend(part.val)
+
+    return Split(
+        train_labeled=tuple(sorted(labeled)),
+        train_unlabeled=tuple(sorted(unlabeled)),
+        val=tuple(sorted(val)),
+        seed=seed,
+    )

@@ -64,3 +64,51 @@ def test_assert_disjoint_catches_a_corrupted_split():
     )
     with pytest.raises(AssertionError, match="share images"):
         assert_disjoint(leaked)
+
+
+# --- stratified splitting -------------------------------------------------
+
+HRF_GROUPS = {f"{i:02d}_{g}": g for g in ("dr", "g", "h") for i in range(1, 16)}
+
+
+def test_holdout_test_is_stratified():
+    from rvu.data.splits import holdout_test
+
+    dev, test = holdout_test(HRF_GROUPS, test_fraction=0.3, seed=0)
+    counts = {g: sum(1 for i in test if HRF_GROUPS[i] == g) for g in ("dr", "g", "h")}
+    assert len(set(counts.values())) == 1, f"unbalanced test set: {counts}"
+    assert set(dev).isdisjoint(test)
+    assert set(dev) | set(test) == set(HRF_GROUPS)
+
+
+def test_holdout_test_is_reproducible():
+    from rvu.data.splits import holdout_test
+
+    assert holdout_test(HRF_GROUPS, seed=0) == holdout_test(HRF_GROUPS, seed=0)
+    assert holdout_test(HRF_GROUPS, seed=0)[1] != holdout_test(HRF_GROUPS, seed=1)[1]
+
+
+def test_stratified_split_keeps_group_proportions_in_val():
+    from rvu.data.splits import split_images_stratified
+
+    s = split_images_stratified(HRF_GROUPS, val_fraction=0.2, seed=0)
+    assert_disjoint(s)
+    counts = {g: sum(1 for i in s.val if HRF_GROUPS[i] == g) for g in ("dr", "g", "h")}
+    assert len(set(counts.values())) == 1, f"unbalanced val set: {counts}"
+
+
+def test_stratified_labeled_budget_is_shared_across_groups():
+    from rvu.data.splits import split_images_stratified
+
+    s = split_images_stratified(HRF_GROUPS, n_labeled=6, seed=0)
+    assert len(s.train_labeled) == 6
+    counts = {g: sum(1 for i in s.train_labeled if HRF_GROUPS[i] == g) for g in ("dr", "g", "h")}
+    assert counts == {"dr": 2, "g": 2, "h": 2}
+
+
+def test_stratified_labeled_subsets_are_nested():
+    from rvu.data.splits import split_images_stratified
+
+    small = split_images_stratified(HRF_GROUPS, n_labeled=3, seed=0)
+    large = split_images_stratified(HRF_GROUPS, n_labeled=9, seed=0)
+    assert set(small.train_labeled) < set(large.train_labeled)
