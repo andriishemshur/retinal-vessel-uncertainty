@@ -6,7 +6,12 @@ __pycache__/
 .mypy_cache/
 *.egg-info/
 /data/
-/runs/
+# Manifests are results and belong in git; checkpoints and logs do not.
+# Directories must be re-included too, or git never descends far enough to see
+# the manifest.
+/runs/**
+!/runs/**/
+!/runs/**/manifest.json
 /outputs/
 *.pt
 *.pth

@@ -48,6 +48,9 @@ testpaths = ["tests"]
 addopts = "-q --strict-markers"
 
 [tool.mypy]
+# Without this plugin mypy reads Field(...) defaults as required arguments and
+# reports every model instantiation as missing them.
+plugins = ["pydantic.mypy"]
 python_version = "3.11"
 strict = true
 ignore_missing_imports = true

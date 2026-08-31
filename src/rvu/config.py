@@ -1,0 +1,82 @@
+"""Typed experiment configuration.
+
+Audit finding S3-7: in 2024 the model, loss and checkpoint path were switched by
+commenting lines in and out, so no result could be traced to the code that
+produced it. Everything that defines an experiment lives here or in a YAML file,
+and the whole object is written into every run manifest.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class StrictModel(BaseModel):
+    """Reject unknown keys.
+
+    A silently ignored typo in a config file -- `learning_rate` where the field
+    is `lr` -- produces a run at the default setting that looks like the one you
+    asked for. Failing on unknown keys makes that impossible.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class DataConfig(StrictModel):
+    root: Path = Field(description="Directory holding images/, manual1/ and mask/")
+    dataset: Literal["hrf"] = "hrf"
+    test_fraction: float = Field(0.3, gt=0.0, lt=1.0)
+    val_fraction: float = Field(0.2, gt=0.0, lt=1.0)
+    n_labeled: int | None = Field(
+        None, ge=1, description="Labeled budget for the label-efficiency sweep; None = all"
+    )
+    split_seed: int = Field(0, description="Fixes the test holdout and the train/val split")
+
+    @field_validator("root")
+    @classmethod
+    def _expand(cls, value: Path) -> Path:
+        return value.expanduser()
+
+
+class TrainConfig(StrictModel):
+    patch_size: int = Field(512, ge=64)
+    batch_size: int = Field(4, ge=1)
+    grad_accum_steps: int = Field(
+        1, ge=1, description="Raise this and lower batch_size to fit VRAM without changing "
+        "the effective batch, so results stay comparable across machines"
+    )
+    epochs: int = Field(100, ge=1)
+    lr: float = Field(1e-3, gt=0.0)
+    patches_per_image: int = Field(10, ge=1)
+
+
+class ExperimentConfig(StrictModel):
+    """One experiment, fully specified."""
+
+    name: str
+    seed: int = 0
+    data: DataConfig
+    train: TrainConfig = Field(default_factory=TrainConfig)
+
+
+def load_config(path: Path) -> ExperimentConfig:
+    """Read a YAML config.
+
+    `RVU_DATA_ROOT` overrides `data.root`, so the same config file works on the
+    laptop and on the training machine without being edited -- an edited config
+    is a config that drifts between machines.
+    """
+    raw = yaml.safe_load(path.read_text())
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path} does not contain a YAML mapping")
+
+    override = os.environ.get("RVU_DATA_ROOT")
+    if override:
+        raw.setdefault("data", {})["root"] = override
+
+    return ExperimentConfig.model_validate(raw)
