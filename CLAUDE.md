@@ -88,6 +88,17 @@ same file on both machines. If a fix is needed on the PC, make it on a branch.
   mypy reports spurious "cannot subclass" and "untyped decorator" errors. CI
   installs the torch extra, so CI is the authoritative type check.
 
+## Running an experiment
+
+```bash
+uv run rvu splits   --config configs/<name>.yaml   # verify the data before training
+uv run rvu train    --config configs/<name>.yaml
+```
+
+`configs/smoke.yaml` runs the whole pipeline in a couple of minutes on three
+images. Use it to prove a change works before starting a real run. Its numbers
+are meaningless and are never reported.
+
 ## Before committing
 
 ```bash

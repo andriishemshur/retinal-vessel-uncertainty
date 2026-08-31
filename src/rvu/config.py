@@ -43,6 +43,16 @@ class DataConfig(StrictModel):
         return value.expanduser()
 
 
+class ModelConfig(StrictModel):
+    architecture: Literal["unet"] = "unet"
+    base_channels: int = Field(32, ge=1)
+    depth: int = Field(4, ge=1)
+    dropout: float = Field(
+        0.0, ge=0.0, lt=1.0, description="Bottleneck dropout; Phase 5 needs it non-zero "
+        "to sample MC Dropout, and it must be set at training time"
+    )
+
+
 class TrainConfig(StrictModel):
     patch_size: int = Field(512, ge=64)
     batch_size: int = Field(4, ge=1)
@@ -52,7 +62,21 @@ class TrainConfig(StrictModel):
     )
     epochs: int = Field(100, ge=1)
     lr: float = Field(1e-3, gt=0.0)
+    weight_decay: float = Field(1e-4, ge=0.0)
     patches_per_image: int = Field(10, ge=1)
+    num_workers: int = Field(4, ge=0)
+    dice_weight: float = Field(0.5, ge=0.0, le=1.0)
+    amp: bool = Field(True, description="Mixed precision; roughly halves memory on the 3060 Ti")
+    val_every: int = Field(
+        1, ge=1, description="Epochs between whole-image validations. Validation is real "
+        "inference on whole images, so it is not free"
+    )
+
+
+class EvalConfig(StrictModel):
+    tile: int = Field(512, ge=64)
+    overlap: float = Field(0.25, ge=0.0, lt=1.0)
+    threshold: float = Field(0.5, gt=0.0, lt=1.0)
 
 
 class ExperimentConfig(StrictModel):
@@ -61,7 +85,9 @@ class ExperimentConfig(StrictModel):
     name: str
     seed: int = 0
     data: DataConfig
+    model: ModelConfig = Field(default_factory=ModelConfig)
     train: TrainConfig = Field(default_factory=TrainConfig)
+    eval: EvalConfig = Field(default_factory=EvalConfig)
 
 
 def load_config(path: Path) -> ExperimentConfig:

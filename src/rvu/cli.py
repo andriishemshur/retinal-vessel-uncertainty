@@ -9,9 +9,9 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from rvu.config import load_config
-from rvu.data.hrf import discover, groups_of
-from rvu.data.splits import assert_disjoint, holdout_test, split_images_stratified
+from rvu.config import ExperimentConfig, load_config
+from rvu.data.hrf import HRFImage, discover, groups_of
+from rvu.data.splits import Split, assert_disjoint, holdout_test, split_images_stratified
 from rvu.runs import new_run_id, write_manifest
 
 app = typer.Typer(add_completion=False, help="Retinal vessel segmentation under label scarcity.")
@@ -29,19 +29,8 @@ def splits(config: ConfigPath) -> None:
     partition is balanced -- before an hour of training discovers otherwise.
     """
     cfg = load_config(config)
-    images = discover(cfg.data.root)
+    images, split, test_ids = _partition(cfg)
     groups = groups_of(images)
-
-    dev_ids, test_ids = holdout_test(
-        groups, test_fraction=cfg.data.test_fraction, seed=cfg.data.split_seed
-    )
-    split = split_images_stratified(
-        {i: groups[i] for i in dev_ids},
-        val_fraction=cfg.data.val_fraction,
-        n_labeled=cfg.data.n_labeled,
-        seed=cfg.data.split_seed,
-    )
-    assert_disjoint(split)
 
     parts = {
         "train (labeled)": split.train_labeled,
@@ -69,14 +58,10 @@ def splits(config: ConfigPath) -> None:
     console.print("[green]every image is accounted for, and no split overlaps another[/green]")
 
 
-@app.command()
-def manifest(
-    config: ConfigPath,
-    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
-) -> None:
-    """Write a run manifest for this config without training. Useful for a dry run."""
-    cfg = load_config(config)
-    groups = groups_of(discover(cfg.data.root))
+def _partition(cfg: ExperimentConfig) -> tuple[dict[str, HRFImage], Split, tuple[str, ...]]:
+    """Discover the dataset and reproduce the split for this config."""
+    images = discover(cfg.data.root)
+    groups = groups_of(images)
     dev_ids, test_ids = holdout_test(
         groups, test_fraction=cfg.data.test_fraction, seed=cfg.data.split_seed
     )
@@ -86,6 +71,96 @@ def manifest(
         n_labeled=cfg.data.n_labeled,
         seed=cfg.data.split_seed,
     )
+    assert_disjoint(split)
+    return images, split, test_ids
+
+
+@app.command()
+def train(
+    config: ConfigPath,
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
+    device: Annotated[str, typer.Option("--device")] = "cuda",
+) -> None:
+    """Train a model and evaluate the best checkpoint on the held-out test set."""
+    import torch
+
+    from rvu.evaluation import evaluate, format_summary
+    from rvu.models.unet import UNet
+    from rvu.seeding import seed_everything
+    from rvu.training.loop import train as run_training
+
+    cfg = load_config(config)
+    seed_everything(cfg.seed)
+    images, split, test_ids = _partition(cfg)
+
+    run_dir = runs_dir / new_run_id(cfg.name)
+    write_manifest(
+        run_dir,
+        config=cfg,
+        splits={
+            "train_labeled": split.train_labeled,
+            "train_unlabeled": split.train_unlabeled,
+            "val": split.val,
+            "test": test_ids,
+        },
+    )
+    console.print(f"[bold]{cfg.name}[/bold] -> {run_dir}")
+
+    model = UNet(
+        base_channels=cfg.model.base_channels,
+        depth=cfg.model.depth,
+        dropout=cfg.model.dropout,
+    )
+    outcome = run_training(
+        model,
+        cfg,
+        [images[i] for i in split.train_labeled],
+        [images[i] for i in split.val],
+        run_dir=run_dir,
+        device=device,
+    )
+    console.print(
+        f"best epoch {outcome.best_epoch} with validation Dice {outcome.best_val_dice:.4f}"
+    )
+
+    # The test set is touched exactly once, here, with the selected checkpoint.
+    state = torch.load(outcome.checkpoint, map_location=device, weights_only=False)
+    model.load_state_dict(state["model_state_dict"])
+    model.to(device).eval()
+    result = evaluate(
+        model,
+        [images[i] for i in test_ids],
+        device=device,
+        tile=cfg.eval.tile,
+        overlap=cfg.eval.overlap,
+        threshold=cfg.eval.threshold,
+        seed=cfg.seed,
+    )
+    console.print(format_summary(result))
+
+    write_manifest(
+        run_dir,
+        config=cfg,
+        splits={
+            "train_labeled": split.train_labeled,
+            "train_unlabeled": split.train_unlabeled,
+            "val": split.val,
+            "test": test_ids,
+        },
+        metrics={"test": result.to_dict(), "best_val_dice": outcome.best_val_dice},
+        extra={"best_epoch": outcome.best_epoch},
+    )
+    console.print(f"[green]metrics written to {run_dir / 'manifest.json'}[/green]")
+
+
+@app.command()
+def manifest(
+    config: ConfigPath,
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
+) -> None:
+    """Write a run manifest for this config without training. Useful for a dry run."""
+    cfg = load_config(config)
+    _, split, test_ids = _partition(cfg)
     path = write_manifest(
         runs_dir / new_run_id(cfg.name),
         config=cfg,

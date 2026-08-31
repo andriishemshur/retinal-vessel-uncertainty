@@ -11,10 +11,26 @@ data:
   n_labeled: null      # null = every training image is labeled
   split_seed: 0
 
+model:
+  architecture: unet
+  base_channels: 32
+  depth: 4
+  dropout: 0.0        # Phase 5 trains a variant with dropout for MC sampling
+
 train:
   patch_size: 512
   batch_size: 4
   grad_accum_steps: 1  # raise this and lower batch_size if VRAM is tight
   epochs: 100
   lr: 0.001
+  weight_decay: 0.0001
   patches_per_image: 10
+  num_workers: 4
+  dice_weight: 0.5
+  amp: true
+  val_every: 5        # whole-image validation is real inference, not free
+
+eval:
+  tile: 512
+  overlap: 0.25
+  threshold: 0.5
