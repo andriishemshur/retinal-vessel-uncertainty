@@ -82,8 +82,11 @@ same file on both machines. If a fix is needed on the PC, make it on a branch.
   location and mypy's sqlite cache. Export before running:
   `UV_LINK_MODE=copy`, `UV_PROJECT_ENVIRONMENT=$HOME/.venvs/rvu`,
   `MYPY_CACHE_DIR=$HOME/.mypy_cache_rvu`.
-- `torch` is an optional extra (`--extra torch`) so the Mac can run tests and
-  linting without a 2 GB download.
+- `torch` is an optional extra (`--extra torch`) so the Mac can run ruff and the
+  torch-free tests without a 2 GB download. Note that **mypy needs torch
+  installed to be meaningful**: without it `nn.Module` resolves to `Any` and
+  mypy reports spurious "cannot subclass" and "untyped decorator" errors. CI
+  installs the torch extra, so CI is the authoritative type check.
 
 ## Before committing
 
