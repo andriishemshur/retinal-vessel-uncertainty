@@ -496,6 +496,84 @@ def compare(
     )
 
 
+def _latest_run(runs_dir: Path, name: str) -> Path | None:
+    """Most recent finished run with this config name, or None."""
+    import json
+
+    found: list[Path] = []
+    for path in sorted(runs_dir.glob("*/manifest.json")):
+        data = json.loads(path.read_text())
+        if data["config"]["name"] == name and data.get("metrics", {}).get("test"):
+            found.append(path.parent)
+    return found[-1] if found else None
+
+
+@app.command()
+def phase3(
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
+    device: Annotated[str, typer.Option("--device")] = "cuda",
+    skip_ensemble: Annotated[bool, typer.Option("--skip-ensemble")] = False,
+) -> None:
+    """Run the whole semi-supervised study in one command.
+
+    Eleven training runs with the dependencies handled, because three of the
+    steps cannot start until an earlier one has produced a model:
+
+      1. ssl-control          12 labeled images, no unlabeled data. It is both
+                              the control arm and the teacher, so the whole
+                              study comes from one code state.
+      2. pseudo-labels        generated from that model
+      3. ssl-pseudo-*         three filter levels
+      4. teacher12-seed-*     four more members on the SAME 12 images
+      5. pseudo-labels        regenerated from the five-member ensemble
+      6. ssl-ens-*            the same three filter levels, better teacher
+
+    Finished arms are skipped, so interrupting and re-running resumes.
+    """
+    data_root = Path("~/data").expanduser()
+
+    def run_queue(directory: Path) -> None:
+        queue(directory=directory, runs_dir=runs_dir, device=device, skip_done=True)
+
+    def teacher_of(name: str) -> Path:
+        found = _latest_run(runs_dir, name)
+        if found is None:
+            console.print(f"[red]{name} has no finished run; cannot continue[/red]")
+            raise typer.Exit(code=1)
+        return found
+
+    console.rule("[bold]1-3  single-teacher pseudo-labeling")
+    if _latest_run(runs_dir, "ssl-control") is None:
+        train(
+            config=Path("configs/phase3/01-ssl-control.yaml"),
+            runs_dir=runs_dir,
+            device=device,
+        )
+    else:
+        console.print("[dim]ssl-control already trained — reusing it[/dim]")
+    pseudo_labels(
+        teacher=teacher_of("ssl-control"), out=data_root / "pseudo-12", device=device
+    )
+    run_queue(Path("configs/phase3"))
+
+    if skip_ensemble:
+        console.rule("[bold]done (ensemble skipped)")
+        return
+
+    console.rule("[bold]4-6  ensemble teacher")
+    run_queue(Path("configs/seeds-12"))
+    pseudo_labels(
+        teacher=teacher_of("ssl-control"),
+        out=data_root / "pseudo-12-ens",
+        device=device,
+        members=[teacher_of(f"teacher12-seed-{i}") for i in (1, 2, 3, 4)],
+    )
+    run_queue(Path("configs/phase3-ens"))
+
+    console.rule("[bold]phase 3 complete")
+    compare(runs_dir=runs_dir, metric="dice", against="ssl-control")
+
+
 @app.command()
 def pseudo_labels(
     teacher: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
