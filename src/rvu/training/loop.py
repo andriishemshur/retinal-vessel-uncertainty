@@ -16,13 +16,14 @@ Two things here are direct responses to the 2024 audit:
 
 from __future__ import annotations
 
+import itertools
 import json
 from dataclasses import dataclass
 from pathlib import Path
 
 import torch
-from torch import nn
-from torch.utils.data import DataLoader
+from torch import Tensor, nn
+from torch.utils.data import DataLoader, Dataset
 
 from rvu.config import ExperimentConfig
 from rvu.data.hrf import HRFImage
@@ -30,6 +31,7 @@ from rvu.data.patches import PatchDataset
 from rvu.evaluation import evaluate
 from rvu.losses import MaskedDiceBCELoss
 from rvu.seeding import worker_init_fn
+from rvu.semisupervised.pseudo import ramp_up
 
 
 @dataclass
@@ -56,8 +58,18 @@ def train(
     run_dir: Path,
     device: torch.device | str = "cuda",
     log: bool = True,
+    unlabeled: Dataset[dict[str, Tensor]] | None = None,
 ) -> TrainOutcome:
-    """Train, selecting the checkpoint with the best whole-image validation Dice."""
+    """Train, selecting the checkpoint with the best whole-image validation Dice.
+
+    Args:
+        unlabeled: optional pseudo-labeled dataset. When present its loss is
+            added with a weight that ramps in over the first part of training.
+            Everything else -- loss, optimiser, schedule, epoch budget, model
+            selection -- is identical to the supervised arm, so the difference
+            between the two really is only the unlabeled data. That is the
+            control the 2024 comparison never had (finding S1-3).
+    """
     device = torch.device(device)
     model = model.to(device)
     cfg = config.train
@@ -79,6 +91,18 @@ def train(
         worker_init_fn=worker_init_fn if cfg.num_workers else None,
     )
 
+    unlabeled_loader = None
+    if unlabeled is not None:
+        unlabeled_loader = DataLoader(
+            unlabeled,
+            batch_size=cfg.batch_size,
+            shuffle=True,
+            num_workers=cfg.num_workers,
+            pin_memory=device.type == "cuda",
+            drop_last=True,
+            worker_init_fn=worker_init_fn if cfg.num_workers else None,
+        )
+
     criterion = MaskedDiceBCELoss(dice_weight=cfg.dice_weight)
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cfg.epochs)
@@ -94,6 +118,15 @@ def train(
         model.train()
         running, seen = 0.0, 0
         optimizer.zero_grad(set_to_none=True)
+        weight = (
+            config.semi.unlabeled_weight
+            * ramp_up(epoch, cfg.epochs, fraction=config.semi.ramp_fraction)
+            if unlabeled_loader is not None
+            else 0.0
+        )
+        unlabeled_iter = (
+            itertools.cycle(unlabeled_loader) if unlabeled_loader is not None else None
+        )
 
         for step, batch in enumerate(loader):
             # Guard against audit finding S1-2. Training in eval mode still makes
@@ -105,7 +138,15 @@ def train(
             fov = batch["fov"].to(device, non_blocking=True)
 
             with torch.amp.autocast("cuda", enabled=use_amp):
-                loss = criterion(model(images), labels, fov) / cfg.grad_accum_steps
+                loss = criterion(model(images), labels, fov)
+                if unlabeled_iter is not None and weight > 0.0:
+                    extra = next(unlabeled_iter)
+                    loss = loss + weight * criterion(
+                        model(extra["image"].to(device, non_blocking=True)),
+                        extra["label"].to(device, non_blocking=True),
+                        extra["fov"].to(device, non_blocking=True),
+                    )
+                loss = loss / cfg.grad_accum_steps
 
             scaler.scale(loss).backward()
             if (step + 1) % cfg.grad_accum_steps == 0 or step + 1 == len(loader):
@@ -146,7 +187,8 @@ def train(
         history.append(EpochRecord(epoch=epoch, train_loss=train_loss, val_dice=val_dice))
         if log:
             shown = f"{val_dice:.4f}" if val_dice is not None else "-"
-            print(f"epoch {epoch:>3}  train_loss {train_loss:.4f}  val_dice {shown}")
+            extra = f"  w_unlab {weight:.2f}" if unlabeled_loader is not None else ""
+            print(f"epoch {epoch:>3}  train_loss {train_loss:.4f}  val_dice {shown}{extra}")
 
     if best_epoch < 0:
         raise RuntimeError("training finished without a single validation pass")

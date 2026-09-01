@@ -66,8 +66,13 @@ class PatchDataset(Dataset[dict[str, Tensor]]):
         self._prepared = [self._prepare(item) for item in items]
         self._ids = [item.image_id for item in items]
 
-    @staticmethod
-    def _prepare(item: HRFImage) -> _Prepared:
+    def _prepare(self, item: HRFImage) -> _Prepared:
+        """Load one image with its true label. Overridden for pseudo-labels.
+
+        The `fov` field is the loss mask, not merely the retina outline. That
+        distinction is what lets the pseudo-label subclass exclude low-confidence
+        pixels without touching the loss or the sampler.
+        """
         fov = load_mask(item)
         return _Prepared(
             image=normalize(load_rgb(item), fov),

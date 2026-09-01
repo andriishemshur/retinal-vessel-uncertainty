@@ -107,6 +107,28 @@ def train(
     console.print(f"[bold]{cfg.name}[/bold] -> {run_dir}")
 
     model = build_model(cfg.model)
+    unlabeled_dataset = None
+    if cfg.semi.enabled:
+        from rvu.semisupervised.dataset import PseudoPatchDataset
+
+        if cfg.semi.pseudo_dir is None:
+            console.print("[red]semi.enabled is set but semi.pseudo_dir is not[/red]")
+            raise typer.Exit(code=1)
+        unlabeled_dataset = PseudoPatchDataset(
+            [images[i] for i in split.train_unlabeled],
+            cfg.semi.pseudo_dir.expanduser(),
+            low=cfg.semi.confidence_low,
+            high=cfg.semi.confidence_high,
+            patch_size=cfg.train.patch_size,
+            patches_per_image=cfg.train.patches_per_image,
+            augment=True,
+            seed=cfg.seed,
+        )
+        console.print(
+            f"  + {len(split.train_unlabeled)} unlabeled images, "
+            f"{unlabeled_dataset.mean_retained:.1%} of their pixels confident enough to use"
+        )
+
     outcome = run_training(
         model,
         cfg,
@@ -114,6 +136,7 @@ def train(
         [images[i] for i in split.val],
         run_dir=run_dir,
         device=device,
+        unlabeled=unlabeled_dataset,
     )
     console.print(
         f"best epoch {outcome.best_epoch} with validation Dice {outcome.best_val_dice:.4f}"
@@ -471,6 +494,88 @@ def compare(
     console.print(
         "\n[dim]An interval containing zero means this data cannot separate the two arms. "
         "It does not mean they are equal.[/dim]"
+    )
+
+
+@app.command()
+def pseudo_labels(
+    teacher: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
+    out: Annotated[Path, typer.Option("--out")] = Path("data/pseudo"),
+    device: Annotated[str, typer.Option("--device")] = "cuda",
+) -> None:
+    """Generate pseudo-labels for the unlabeled split, from a trained teacher.
+
+    Writes one compressed float16 probability map per image. Nothing is
+    thresholded here: the confidence is the point, and discarding it at
+    generation time is what forced the 2024 pipeline to reconstruct a quality
+    signal from vessel density afterwards (findings S3-1 and S3-2).
+    """
+    import json
+
+    import torch
+
+    from rvu.config import ExperimentConfig
+    from rvu.evaluation import predict_all
+    from rvu.models.factory import build_model
+    from rvu.seeding import seed_everything
+    from rvu.semisupervised.pseudo import PseudoLabel, coverage, save
+
+    manifest = json.loads((teacher / "manifest.json").read_text())
+    cfg = ExperimentConfig.model_validate(manifest["config"])
+    seed_everything(cfg.seed)
+
+    images, split, _ = _partition(cfg)
+    unlabeled = list(split.train_unlabeled)
+    if not unlabeled:
+        console.print(
+            "[red]this run has no unlabeled images — its config sets n_labeled to null, "
+            "so every training image is already annotated[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    state = torch.load(teacher / "best.pt", map_location=device, weights_only=False)
+    model = build_model(ExperimentConfig.model_validate(state["config"]).model)
+    model.load_state_dict(state["model_state_dict"])
+    model.to(device).eval()
+
+    console.print(
+        f"teacher [bold]{cfg.name}[/bold] (val Dice {state['val_dice']:.4f}) "
+        f"-> {len(unlabeled)} unlabeled images"
+    )
+    predictions = predict_all(
+        model, [images[i] for i in unlabeled], device=device,
+        tile=cfg.eval.tile, overlap=cfg.eval.overlap,
+    )
+
+    out.mkdir(parents=True, exist_ok=True)
+    table = Table(title=f"pseudo-labels -> {out}")
+    table.add_column("image")
+    table.add_column("confident pixels", justify="right")
+    kept = []
+    for prediction in predictions:
+        share = coverage(prediction.prob, prediction.fov)
+        kept.append(share)
+        save(
+            PseudoLabel(prediction.item.image_id, prediction.prob, prediction.fov), out
+        )
+        table.add_row(prediction.item.image_id, f"{share:.1%}")
+    console.print(table)
+    console.print(
+        f"  mean retained {sum(kept) / len(kept):.1%} of in-FOV pixels — this is how much "
+        "supervision the unlabeled pool actually supplies"
+    )
+    (out / "source.json").write_text(
+        json.dumps(
+            {
+                "teacher_run": teacher.name,
+                "teacher_commit": manifest["git"]["commit"],
+                "teacher_val_dice": state["val_dice"],
+                "images": unlabeled,
+                "mean_retained": sum(kept) / len(kept),
+            },
+            indent=2,
+        )
+        + "\n"
     )
 
 

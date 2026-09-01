@@ -110,6 +110,18 @@ uv run rvu report runs/<id>/manifest.json
 `queue` skips arms that already have test metrics, so re-running it after a
 crash resumes rather than starting over.
 
+Phase 3 (semi-supervised) runs in two steps, because the pseudo-labels come
+from a trained teacher:
+
+```bash
+uv run rvu pseudo-labels runs/<labels-12-run>/ --out ~/data/pseudo-12
+uv run rvu queue configs/phase3/
+```
+
+The control arm (12 labeled images, no unlabeled data) is in that queue on
+purpose. Any claim about pseudo-labeling is a comparison against it, never
+against the 27-image arm.
+
 Phase 5, once an arm with dropout has trained:
 
 ```bash

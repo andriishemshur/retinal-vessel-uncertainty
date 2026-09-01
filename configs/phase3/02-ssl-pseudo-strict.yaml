@@ -1,0 +1,52 @@
+# Pseudo-labeling with a strict confidence band (0.2-0.8).
+#
+# Two bands rather than one because the band IS the method: it decides how much
+# of the teacher's output counts as supervision. A narrow band keeps only what
+# the teacher is sure of and may supply almost nothing; a wide one keeps more and
+# risks teaching the student the teacher's mistakes. Running both turns that
+# trade-off into a measurement instead of a guess.
+name: ssl-pseudo-strict
+seed: 0
+
+data:
+  root: ~/data/hrf
+  dataset: hrf
+  test_fraction: 0.3
+  val_fraction: 0.2
+  split_seed: 0
+  n_labeled: 12
+
+model:
+  architecture: unet
+  base_channels: 32
+  depth: 4
+  dropout: 0.0
+  pretrained: true
+
+semi:
+  enabled: true
+  pseudo_dir: ~/data/pseudo-12
+  confidence_low: 0.2
+  confidence_high: 0.8
+  unlabeled_weight: 1.0
+  ramp_fraction: 0.3
+  unlabeled_source: split
+
+train:
+  patch_size: 512
+  batch_size: 4
+  grad_accum_steps: 1
+  epochs: 100
+  lr: 0.001
+  weight_decay: 0.0001
+  patches_per_image: 10
+  num_workers: 4
+  dice_weight: 0.5
+  amp: true
+  val_every: 5
+
+eval:
+  tile: 512
+  overlap: 0.25
+  threshold: 0.5
+  tune_threshold: true

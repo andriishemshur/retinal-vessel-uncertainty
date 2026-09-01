@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 
 class StrictModel(BaseModel):
@@ -89,6 +89,35 @@ class EvalConfig(StrictModel):
     )
 
 
+class SemiSupervisedConfig(StrictModel):
+    """Settings for an arm that also trains on unlabeled images."""
+
+    enabled: bool = False
+    pseudo_dir: Path | None = Field(
+        None, description="Directory of .npz pseudo-labels from `rvu pseudo-labels`"
+    )
+    confidence_low: float = Field(0.2, gt=0.0, lt=1.0)
+    confidence_high: float = Field(0.8, gt=0.0, lt=1.0)
+    unlabeled_weight: float = Field(
+        1.0, ge=0.0, description="Final weight on the unlabeled term, after the ramp"
+    )
+    ramp_fraction: float = Field(
+        0.3, gt=0.0, le=1.0, description="Share of training over which that weight ramps in"
+    )
+    unlabeled_source: Literal["split", "rfmid"] = Field(
+        "split", description="'split' uses the held-out training images; 'rfmid' uses an "
+        "external pool from a different imaging distribution"
+    )
+
+    @field_validator("confidence_high")
+    @classmethod
+    def _ordered(cls, value: float, info: ValidationInfo) -> float:
+        low = info.data.get("confidence_low")
+        if low is not None and value <= low:
+            raise ValueError(f"confidence_high ({value}) must exceed confidence_low ({low})")
+        return value
+
+
 class ExperimentConfig(StrictModel):
     """One experiment, fully specified."""
 
@@ -98,6 +127,7 @@ class ExperimentConfig(StrictModel):
     model: ModelConfig = Field(default_factory=ModelConfig)
     train: TrainConfig = Field(default_factory=TrainConfig)
     eval: EvalConfig = Field(default_factory=EvalConfig)
+    semi: SemiSupervisedConfig = Field(default_factory=SemiSupervisedConfig)
 
 
 def load_config(path: Path) -> ExperimentConfig:
