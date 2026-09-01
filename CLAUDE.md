@@ -99,6 +99,17 @@ uv run rvu train    --config configs/<name>.yaml
 images. Use it to prove a change works before starting a real run. Its numbers
 are meaningless and are never reported.
 
+For an unattended batch:
+
+```bash
+uv run rvu queue configs/queue/       # runs every arm, continues past failures
+uv run rvu compare                    # every finished arm, side by side
+uv run rvu report runs/<id>/manifest.json
+```
+
+`queue` skips arms that already have test metrics, so re-running it after a
+crash resumes rather than starting over.
+
 ## Before committing
 
 ```bash

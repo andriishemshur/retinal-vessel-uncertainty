@@ -85,7 +85,7 @@ def train(
     import torch
 
     from rvu.evaluation import format_summary, predict_all, score, select_threshold
-    from rvu.models.unet import UNet
+    from rvu.models.factory import build_model
     from rvu.seeding import seed_everything
     from rvu.training.loop import train as run_training
 
@@ -106,11 +106,7 @@ def train(
     )
     console.print(f"[bold]{cfg.name}[/bold] -> {run_dir}")
 
-    model = UNet(
-        base_channels=cfg.model.base_channels,
-        depth=cfg.model.depth,
-        dropout=cfg.model.dropout,
-    )
+    model = build_model(cfg.model)
     outcome = run_training(
         model,
         cfg,
@@ -174,6 +170,119 @@ def train(
         },
     )
     console.print(f"[green]metrics written to {run_dir / 'manifest.json'}[/green]")
+
+
+@app.command()
+def queue(
+    directory: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
+    device: Annotated[str, typer.Option("--device")] = "cuda",
+    skip_done: Annotated[bool, typer.Option("--skip-done/--rerun")] = True,
+) -> None:
+    """Run every config in a directory, in filename order, and keep going on failure.
+
+    Written for unattended overnight runs: one arm crashing must not cost the
+    other five. Completed arms are skipped by default, so re-running the queue
+    after a crash resumes instead of starting over.
+    """
+    import json
+    import traceback
+
+    configs = sorted(directory.glob("*.yaml"))
+    if not configs:
+        console.print(f"[red]no .yaml configs in {directory}[/red]")
+        raise typer.Exit(code=1)
+
+    done: set[str] = set()
+    if skip_done:
+        for path in runs_dir.glob("*/manifest.json"):
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            if data.get("metrics", {}).get("test"):
+                done.add(str(data["config"]["name"]))
+
+    outcomes: list[tuple[str, str]] = []
+    for path in configs:
+        name = load_config(path).name
+        if name in done:
+            console.print(f"[dim]skipping {name} — already has test metrics[/dim]")
+            outcomes.append((name, "skipped"))
+            continue
+
+        console.rule(f"[bold]{path.name}")
+        try:
+            train(config=path, runs_dir=runs_dir, device=device)
+            outcomes.append((name, "ok"))
+        except Exception:
+            console.print(f"[red]{name} failed[/red]")
+            console.print(traceback.format_exc())
+            outcomes.append((name, "FAILED"))
+
+    console.rule("[bold]queue finished")
+    table = Table()
+    table.add_column("arm")
+    table.add_column("outcome")
+    for name, outcome in outcomes:
+        colour = {"ok": "green", "FAILED": "red"}.get(outcome, "dim")
+        table.add_row(name, f"[{colour}]{outcome}[/{colour}]")
+    console.print(table)
+    if any(outcome == "FAILED" for _, outcome in outcomes):
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def compare(
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
+    metric: Annotated[str, typer.Option("--metric")] = "dice",
+) -> None:
+    """Table every finished run side by side, overall and per clinical group.
+
+    Reported per group as well as overall, because the baseline showed a 7.6-point
+    gap between healthy and pathological retinas (p = 0.002). An aggregate number
+    can improve while the pathological images -- the ones the task exists for --
+    do not move at all.
+    """
+    import json
+
+    from rvu.analysis import summarize_by_group
+
+    manifests = []
+    for path in sorted(runs_dir.glob("*/manifest.json")):
+        data = json.loads(path.read_text())
+        if data.get("metrics", {}).get("test"):
+            manifests.append(data)
+    if not manifests:
+        console.print("[red]no finished runs found[/red]")
+        raise typer.Exit(code=1)
+
+    groups = sorted({row["group"] for row in manifests[0]["metrics"]["test"]["per_image"]})
+    table = Table(title=f"{metric} across arms")
+    table.add_column("arm")
+    table.add_column("overall", justify="right")
+    table.add_column("95% CI", justify="right")
+    for group in groups:
+        table.add_column(group, justify="right")
+    table.add_column("thr", justify="right")
+
+    for data in manifests:
+        test = data["metrics"]["test"]
+        stats = test["summary"][metric]
+        by_group = {s.group: s for s in summarize_by_group(test["per_image"], metric=metric)}
+        threshold = data.get("extra", {}).get("threshold")
+        table.add_row(
+            data["config"]["name"],
+            f"{stats['mean']:.4f}",
+            f"[{stats['ci_low']:.4f}, {stats['ci_high']:.4f}]",
+            *[f"{by_group[g].mean:.4f}" if g in by_group else "-" for g in groups],
+            f"{threshold:.2f}" if isinstance(threshold, (int, float)) else "-",
+        )
+    console.print(table)
+    console.print(
+        "\n[dim]Overlapping intervals mean the arms are indistinguishable on this data. "
+        "With 12 test images that will be true more often than not.[/dim]"
+    )
 
 
 @app.command()

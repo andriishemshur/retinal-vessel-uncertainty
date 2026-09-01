@@ -44,12 +44,16 @@ class DataConfig(StrictModel):
 
 
 class ModelConfig(StrictModel):
-    architecture: Literal["unet"] = "unet"
+    architecture: Literal["unet", "unet-resnet34"] = "unet"
     base_channels: int = Field(32, ge=1)
     depth: int = Field(4, ge=1)
     dropout: float = Field(
         0.0, ge=0.0, lt=1.0, description="Bottleneck dropout; Phase 5 needs it non-zero "
         "to sample MC Dropout, and it must be set at training time"
+    )
+    pretrained: bool = Field(
+        True, description="Only meaningful for unet-resnet34: load ImageNet encoder weights. "
+        "Setting it false isolates 'ImageNet weights' from 'ResNet34 architecture'"
     )
 
 
