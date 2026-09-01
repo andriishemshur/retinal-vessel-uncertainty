@@ -355,6 +355,7 @@ def uncertainty(
 def compare(
     runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
     metric: Annotated[str, typer.Option("--metric")] = "dice",
+    against: Annotated[str | None, typer.Option("--against")] = None,
 ) -> None:
     """Table every finished run side by side, overall and per clinical group.
 
@@ -398,9 +399,54 @@ def compare(
             f"{threshold:.2f}" if isinstance(threshold, (int, float)) else "-",
         )
     console.print(table)
+    if against is None:
+        console.print(
+            "\n[dim]These are marginal intervals, and overlap between them is NOT a test "
+            "of difference. Pass --against <arm> for the paired comparison.[/dim]"
+        )
+        return
+
+    # Every arm is scored on the same test images, so the difference can be
+    # bootstrapped per image. Pairing removes image difficulty from the
+    # comparison and is far more sensitive than asking whether two marginal
+    # intervals happen to overlap.
+    import numpy as np
+
+    from rvu.metrics.bootstrap import paired_bootstrap_diff
+
+    by_name = {d["config"]["name"]: d for d in manifests}
+    if against not in by_name:
+        console.print(f"[red]no finished run named {against!r}[/red]")
+        raise typer.Exit(code=1)
+
+    def scores(data: dict[str, object]) -> np.ndarray:
+        rows = data["metrics"]["test"]["per_image"]  # type: ignore[index]
+        return np.array([row[metric] for row in sorted(rows, key=lambda r: r["image_id"])])
+
+    reference = scores(by_name[against])
+    paired = Table(title=f"paired difference in {metric} against '{against}'")
+    for column in ("arm", "difference", "95% CI", "verdict"):
+        paired.add_column(column, justify="left" if column in ("arm", "verdict") else "right")
+
+    for name, data in by_name.items():
+        if name == against:
+            continue
+        other = scores(data)
+        if other.shape != reference.shape:
+            continue
+        mean, low, high = paired_bootstrap_diff(other, reference, seed=0)
+        distinguishable = low > 0.0 or high < 0.0
+        verdict = (
+            "[green]differs[/green]" if distinguishable
+            else "[dim]indistinguishable[/dim]"
+        )
+        paired.add_row(name, f"{mean:+.4f}", f"[{low:+.4f}, {high:+.4f}]", verdict)
+
+    console.print()
+    console.print(paired)
     console.print(
-        "\n[dim]Overlapping intervals mean the arms are indistinguishable on this data. "
-        "With 12 test images that will be true more often than not.[/dim]"
+        "\n[dim]An interval containing zero means this data cannot separate the two arms. "
+        "It does not mean they are equal.[/dim]"
     )
 
 
