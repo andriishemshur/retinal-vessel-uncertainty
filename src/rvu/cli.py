@@ -281,21 +281,42 @@ def uncertainty(
         loaded.append(model.to(device))
 
     images, split, test_ids = _partition(cfg)
-    console.print(f"[bold]{estimator}[/bold] over {len(loaded)} model(s), alpha={alpha}")
-
-    report, figures = build_report(
-        loaded,
-        [images[i] for i in split.val],
-        [images[i] for i in test_ids],
-        estimator=estimator,
-        device=device,
-        tile=cfg.eval.tile,
-        overlap=cfg.eval.overlap,
-        threshold=manifest.get("extra", {}).get("threshold", cfg.eval.threshold),
-        n_samples=samples,
-        alpha=alpha,
-        seed=cfg.seed,
+    passes = samples if estimator == "mc-dropout" else len(loaded)
+    console.print(
+        f"[bold]{estimator}[/bold] over {len(loaded)} model(s), alpha={alpha}, "
+        f"{passes} passes per image"
     )
+
+    from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
+
+    with Progress(
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TextColumn("{task.completed}/{task.total}"),
+        TimeElapsedColumn(),
+        console=console,
+    ) as progress:
+        tasks: dict[str, int] = {}
+
+        def on_progress(stage: str, done: int, total: int) -> None:
+            if stage not in tasks:
+                tasks[stage] = progress.add_task(stage, total=total)
+            progress.update(tasks[stage], completed=done)
+
+        report, figures = build_report(
+            loaded,
+            [images[i] for i in split.val],
+            [images[i] for i in test_ids],
+            estimator=estimator,
+            device=device,
+            tile=cfg.eval.tile,
+            overlap=cfg.eval.overlap,
+            threshold=manifest.get("extra", {}).get("threshold", cfg.eval.threshold),
+            n_samples=samples,
+            alpha=alpha,
+            seed=cfg.seed,
+            on_progress=on_progress,
+        )
 
     reliability_diagram(
         figures["reliability"], run / "calibration.png",

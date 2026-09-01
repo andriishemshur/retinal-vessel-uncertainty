@@ -16,7 +16,7 @@ touched exactly once, at the end, by code that cannot change any parameter.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -110,20 +110,34 @@ def build_report(
     alpha: float = 0.05,
     seed: int = 0,
     max_calibration_pixels: int = 4_000_000,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> tuple[UncertaintyReport, dict[str, Any]]:
-    """Run the five steps above. Returns the report and the data the figures need."""
+    """Run the five steps above. Returns the report and the data the figures need.
+
+    Args:
+        on_progress: called as (stage, done, total). MC Dropout over one whole
+            image is twenty tiled passes, so a run is tens of thousands of
+            forward passes and tens of minutes; without a progress signal it is
+            indistinguishable from a hang.
+    """
     rng = np.random.default_rng(seed)
+
+    def report_progress(stage: str, done: int, total: int) -> None:
+        if on_progress is not None:
+            on_progress(stage, done, total)
 
     # --- steps 1-3: everything that fits a parameter happens on validation ---
     val_prob: list[np.ndarray] = []
     val_truth: list[np.ndarray] = []
-    for item in val_items:
+    report_progress("validation images", 0, len(val_items))
+    for done, item in enumerate(val_items, start=1):
         prediction, truth, fov = _predict(
             models, item, estimator=estimator, device=device,
             tile=tile, overlap=overlap, n_samples=n_samples, seed=seed,
         )
         val_prob.append(prediction.mean[fov])
         val_truth.append(truth[fov])
+        report_progress("validation images", done, len(val_items))
 
     flat_prob = np.concatenate(val_prob)
     flat_truth = np.concatenate(val_truth)
@@ -133,11 +147,13 @@ def build_report(
         pick = rng.choice(flat_prob.size, max_calibration_pixels, replace=False)
         flat_prob, flat_truth = flat_prob[pick], flat_truth[pick]
 
+    report_progress("fitting temperature", 0, 1)
     ece_before = expected_calibration_error(flat_prob, flat_truth)
     temperature = fit_temperature(flat_prob, flat_truth)
     val_scaled = apply_temperature(flat_prob, temperature)
     ece_after = expected_calibration_error(val_scaled, flat_truth)
     band = calibrate(val_scaled, flat_truth, alpha=alpha)
+    report_progress("fitting temperature", 1, 1)
 
     figures = {
         "reliability": {
@@ -150,7 +166,8 @@ def build_report(
     rows: list[ImageUncertainty] = []
     coverages: list[float] = []
     abstentions: list[float] = []
-    for item in test_items:
+    report_progress("test images", 0, len(test_items))
+    for done, item in enumerate(test_items, start=1):
         prediction, truth, fov = _predict(
             models, item, estimator=estimator, device=device,
             tile=tile, overlap=overlap, n_samples=n_samples, seed=seed,
@@ -170,6 +187,7 @@ def build_report(
         )
         coverages.append(empirical_coverage(scaled[fov], truth[fov], band))
         abstentions.append(abstention_rate(scaled, band, fov))
+        report_progress("test images", done, len(test_items))
 
     quality = [row.dice for row in rows]
     curves = {
