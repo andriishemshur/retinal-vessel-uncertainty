@@ -305,11 +305,32 @@ Stated plainly, because the review above is otherwise one-sided:
 ## Reproducibility of the rebuild
 
 Stated here because it is the property the 2024 code most conspicuously lacked
-(S2-4). Two independent runs of the rebuilt baseline, launched separately,
-produced identical results to four decimal places -- the same selected epoch
-(34), the same validation Dice (0.8144), and the same test Dice, clDice and
-AUC-PR (0.8030 / 0.8115 / 0.8862). Seeding covers python, numpy, torch, CUDA and
-the DataLoader workers.
+(S2-4) -- and stated with its limits, because the first version of this section
+overclaimed.
+
+Two independent runs of the rebuilt baseline produced identical results to four
+decimal places: the same selected epoch (34), the same validation Dice (0.8144),
+and the same test Dice, clDice and AUC-PR (0.8030 / 0.8115 / 0.8862). Seeding
+covers python, numpy, torch, CUDA and the DataLoader workers.
+
+However, a later arm with a byte-for-byte identical configuration -- verified by
+comparing the loaded config objects field by field -- reached 0.8072 rather than
+0.8030. Two runs agreeing is therefore not proof that the pipeline is
+deterministic, and this document should not have presented it as such.
+
+The likely cause is that `torch.backends.cudnn.deterministic` does not cover
+CUDA kernels which accumulate with `atomicAdd`, whose summation order varies
+between launches. The backward pass of bilinear upsampling is one of them, and
+this U-Net's decoder uses it at every stage; small differences then compound
+over a hundred epochs. `torch.use_deterministic_algorithms` has since been
+enabled, and the claim above will be re-tested by running one configuration
+three times rather than twice.
+
+Until that test is done, the honest statement is narrower: **the experiment is
+fully specified and re-runnable -- config, seed, split membership and commit are
+all recorded -- but bitwise determinism on GPU is not yet established.** The gap
+between those two claims is exactly the sort of thing this audit exists to
+catch, including in its own author.
 
 ## Method
 

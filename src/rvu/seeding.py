@@ -37,6 +37,18 @@ def seed_everything(seed: int, *, deterministic: bool = True) -> None:
     if deterministic:
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
+        # cudnn.deterministic is not enough. Several CUDA kernels accumulate with
+        # atomicAdd, whose summation order varies between launches -- among them
+        # the backward pass of bilinear upsampling, which this U-Net's decoder
+        # uses at every stage. Two runs of one config can then diverge slightly
+        # and compound over a hundred epochs.
+        #
+        # warn_only=True rather than raising: an op with no deterministic
+        # implementation should degrade to a warning we can see, not abort a
+        # six-hour queue. CUBLAS_WORKSPACE_CONFIG is required by torch for
+        # deterministic cuBLAS reductions and must be set before CUDA starts.
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        torch.use_deterministic_algorithms(True, warn_only=True)
 
 
 def worker_init_fn(worker_id: int) -> None:
