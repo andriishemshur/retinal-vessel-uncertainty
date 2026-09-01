@@ -84,7 +84,7 @@ def train(
     """Train a model and evaluate the best checkpoint on the held-out test set."""
     import torch
 
-    from rvu.evaluation import evaluate, format_summary
+    from rvu.evaluation import format_summary, predict_all, score, select_threshold
     from rvu.models.unet import UNet
     from rvu.seeding import seed_everything
     from rvu.training.loop import train as run_training
@@ -123,17 +123,36 @@ def train(
         f"best epoch {outcome.best_epoch} with validation Dice {outcome.best_val_dice:.4f}"
     )
 
-    # The test set is touched exactly once, here, with the selected checkpoint.
     state = torch.load(outcome.checkpoint, map_location=device, weights_only=False)
     model.load_state_dict(state["model_state_dict"])
     model.to(device).eval()
-    result = evaluate(
-        model,
-        [images[i] for i in test_ids],
-        device=device,
-        tile=cfg.eval.tile,
-        overlap=cfg.eval.overlap,
-        threshold=cfg.eval.threshold,
+
+    # The decision threshold is chosen on VALIDATION. Choosing it on the test set
+    # would be tuning on test -- the exact mistake this project exists to avoid,
+    # and the easiest one to make by accident, since the code path looks the same.
+    threshold, sweep = cfg.eval.threshold, []
+    if cfg.eval.tune_threshold:
+        val_predictions = predict_all(
+            model,
+            [images[i] for i in split.val],
+            device=device,
+            tile=cfg.eval.tile,
+            overlap=cfg.eval.overlap,
+        )
+        threshold, sweep = select_threshold(val_predictions, seed=cfg.seed)
+        console.print(f"threshold {threshold:.2f} chosen on the validation set")
+
+    # The test set is touched exactly once, here, with the selected checkpoint
+    # and the threshold already fixed.
+    result = score(
+        predict_all(
+            model,
+            [images[i] for i in test_ids],
+            device=device,
+            tile=cfg.eval.tile,
+            overlap=cfg.eval.overlap,
+        ),
+        threshold=threshold,
         seed=cfg.seed,
     )
     console.print(format_summary(result))
@@ -148,7 +167,11 @@ def train(
             "test": test_ids,
         },
         metrics={"test": result.to_dict(), "best_val_dice": outcome.best_val_dice},
-        extra={"best_epoch": outcome.best_epoch},
+        extra={
+            "best_epoch": outcome.best_epoch,
+            "threshold": threshold,
+            "threshold_sweep_on_val": sweep,
+        },
     )
     console.print(f"[green]metrics written to {run_dir / 'manifest.json'}[/green]")
 

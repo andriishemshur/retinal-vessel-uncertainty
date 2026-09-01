@@ -35,4 +35,5 @@ train:
 eval:
   tile: 512
   overlap: 0.0        # no blending needed for a smoke test; keeps it fast
-  threshold: 0.5
+  threshold: 0.5        # starting point; overridden when tune_threshold is on
+  tune_threshold: true

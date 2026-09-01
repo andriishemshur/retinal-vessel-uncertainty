@@ -76,7 +76,13 @@ class TrainConfig(StrictModel):
 class EvalConfig(StrictModel):
     tile: int = Field(512, ge=64)
     overlap: float = Field(0.25, ge=0.0, lt=1.0)
-    threshold: float = Field(0.5, gt=0.0, lt=1.0)
+    threshold: float = Field(
+        0.5, gt=0.0, lt=1.0, description="Used as-is when tune_threshold is false"
+    )
+    tune_threshold: bool = Field(
+        True, description="Choose the threshold by sweeping it on the VALIDATION set. "
+        "Never on test -- that is tuning on test, and the code path looks identical"
+    )
 
 
 class ExperimentConfig(StrictModel):
