@@ -348,10 +348,30 @@ def uncertainty(
         f"                         ({conf['ambiguous_rate_mean']:.1%} ambiguous, "
         f"{conf['empty_set_rate_mean']:.1%} unsupported)"
     )
-    console.print("  referral, as a fraction of what a perfect estimator could achieve:")
-    for name, stats in s["referral"].items():
-        if name != "oracle":
-            console.print(f"    {name:<14} {stats['fraction_of_oracle']:+.1%}")
+    console.print("  image-level referral — 12 images, so check against the null:")
+    for name, sig in s["referral_significance"].items():
+        z = (sig["observed"] - sig["null_mean"]) / sig["null_std"]
+        verdict = (
+            "[green]resolved[/green]" if abs(z) > 2
+            else "[dim]indistinguishable from chance[/dim]"
+        )
+        console.print(
+            f"    {name:<14} {sig['observed']:+7.1%}   null sd {sig['null_std']:.1%}"
+            f"   z={z:+.2f}   {verdict}"
+        )
+    pix = s["pixel_referral"]
+    console.print("  pixel-level referral — millions of decisions, so this one resolves:")
+    for row in pix["curve"]:
+        if row["review_fraction"] in (0.0, 0.01, 0.05, 0.10):
+            gain = row["dice_guided"] - row["dice_random"]
+            console.print(
+                f"    review {row['review_fraction']:>5.1%}   guided {row['dice_guided']:.4f}"
+                f"   random {row['dice_random']:.4f}   gap {gain:+.4f}"
+            )
+    for target in ("0.90", "0.95"):
+        share = pix[f"review_for_dice_{target}"]
+        shown = f"{share:.1%} of each image" if share is not None else "not reachable within 20%"
+        console.print(f"    Dice {target} needs   {shown}")
     console.print(f"[green]figures and uncertainty.json written to {run}[/green]")
 
 
