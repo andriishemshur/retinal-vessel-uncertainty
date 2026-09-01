@@ -154,6 +154,52 @@ def train(
 
 
 @app.command()
+def report(
+    manifest_path: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    metric: Annotated[str, typer.Option("--metric")] = "dice",
+) -> None:
+    """Break a finished run down by clinical group and test whether the gap is real.
+
+    The aggregate score is the least informative thing a run produces. A model at
+    0.80 overall that is 0.85 on healthy retinas and 0.78 on diseased ones is
+    worst exactly where the task matters, and no single number will say so.
+    """
+    import json
+
+    from rvu.analysis import permutation_test, summarize_by_group
+
+    data = json.loads(manifest_path.read_text())
+    rows = data.get("metrics", {}).get("test", {}).get("per_image")
+    if not rows:
+        console.print("[red]this manifest has no per-image test metrics[/red]")
+        raise typer.Exit(code=1)
+
+    table = Table(title=f"{data['run_id']} — {metric} by clinical group")
+    for column in ("group", "n", "mean", "min", "max"):
+        table.add_column(column, justify="right" if column != "group" else "left")
+    for summary in summarize_by_group(rows, metric=metric):
+        table.add_row(
+            summary.group,
+            str(summary.n),
+            f"{summary.mean:.4f}",
+            f"{summary.minimum:.4f}",
+            f"{summary.maximum:.4f}",
+        )
+    console.print(table)
+
+    console.print("\n[bold]exact permutation test, each group against the rest[/bold]")
+    for group in sorted({row["group"] for row in rows}):
+        console.print("  " + permutation_test(rows, group, metric=metric).describe())
+
+    worst = sorted(rows, key=lambda row: row[metric])[:3]
+    console.print("\n[bold]hardest images[/bold]")
+    for row in worst:
+        console.print(
+            f"  {row['image_id']:<10} dice={row['dice']:.4f}  cldice={row['cl_dice']:.4f}"
+        )
+
+
+@app.command()
 def manifest(
     config: ConfigPath,
     runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
