@@ -9,8 +9,35 @@ For binary per-pixel classification the prediction set for a pixel is a subset
 of {background, vessel}:
 
 - one label   -> the model commits
-- both labels -> the model abstains; this pixel goes to a human
-- neither     -> impossible under the construction below
+- both labels -> both are admissible; the model cannot separate them
+- neither     -> no label is admissible at this confidence level
+
+Both of the last two mean the same thing operationally -- this pixel needs a
+human -- and which of them occurs depends on the calibrated quantile:
+
+- q > 0.5: the admissible intervals overlap, so ambiguous pixels get *both*
+  labels. This happens when the model is weak or badly calibrated.
+- q < 0.5: they leave a gap, and pixels whose probability falls in it get
+  *neither*. This is the regime a confident, well-calibrated model lands in --
+  and it was the regime the first version of this module wrongly called
+  impossible, which made it report a review rate of zero on real data.
+
+`review_rate` is the number to quote: it counts both cases.
+
+One consequence is worth knowing before choosing alpha, because it contradicts
+the obvious intuition. The review rate is **not monotone in alpha** -- it is
+U-shaped, minimised where the calibrated quantile passes through 0.5:
+
+| alpha | quantile | ambiguous | empty | review |
+|---|---|---|---|---|
+| 0.001 | 0.636 | 2.66% | 0% | 2.66% |
+| 0.005 | 0.519 | 0.27% | 0% | 0.27% |
+| 0.05 | 0.310 | 0% | 4.95% | 4.95% |
+| 0.20 | 0.183 | 0% | 20.0% | 20.0% |
+
+Toward alpha = 0 every pixel collects both labels; toward alpha = 1 every pixel
+collects none. And once the quantile is below 0.5 the review rate tracks alpha
+almost exactly -- you pay, in referrals, the error budget you asked for.
 
 Calibrate on a held-out set, then on new data the true label lies in the
 prediction set with probability at least 1 - alpha. Nothing is assumed about the
@@ -98,17 +125,38 @@ def prediction_sets(prob: FloatArray, band: ConformalBand) -> tuple[BoolArray, B
     return includes_vessel, includes_background
 
 
-def abstention_rate(prob: FloatArray, band: ConformalBand, fov: BoolArray) -> float:
-    """Fraction of in-FOV pixels the band declines to decide.
+@dataclass
+class ReviewRates:
+    """How often the band declines to decide, split by reason."""
+
+    ambiguous: float   # both labels admissible
+    empty: float       # neither label admissible
+
+    @property
+    def review(self) -> float:
+        """Everything the model cannot decide alone -- the number to quote."""
+        return self.ambiguous + self.empty
+
+
+def review_rates(prob: FloatArray, band: ConformalBand, fov: BoolArray) -> ReviewRates:
+    """Fraction of in-FOV pixels the band declines to decide, by reason.
 
     This is the price of the guarantee, and the number to put in front of a
     business owner: at 95% coverage, this share of the image needs a human.
+
+    Reported split because the two reasons say different things about the model.
+    A high `ambiguous` rate means it hedges; a high `empty` rate means it commits
+    to values its own calibration does not support. Summing them without looking
+    would hide which problem you have.
     """
     vessel, background = prediction_sets(np.asarray(prob, dtype=float), band)
     mask = np.asarray(fov, dtype=bool)
     if not mask.any():
         raise ValueError("the field-of-view mask is empty")
-    return float((vessel & background)[mask].mean())
+    return ReviewRates(
+        ambiguous=float((vessel & background)[mask].mean()),
+        empty=float((~vessel & ~background)[mask].mean()),
+    )
 
 
 def empirical_coverage(

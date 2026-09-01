@@ -10,11 +10,7 @@ from rvu.uncertainty.calibration import (
     fit_temperature,
     reliability_curve,
 )
-from rvu.uncertainty.conformal import (
-    abstention_rate,
-    calibrate,
-    empirical_coverage,
-)
+from rvu.uncertainty.conformal import calibrate, empirical_coverage, review_rates
 from rvu.uncertainty.referral import (
     area_under_referral_curve,
     image_uncertainty,
@@ -123,8 +119,8 @@ def test_conformal_coverage_holds_on_fresh_data():
 def test_tighter_alpha_costs_more_abstention():
     prob, truth = perfectly_calibrated()
     fov = np.ones(prob.shape, bool)
-    strict = abstention_rate(prob, calibrate(prob, truth, alpha=0.01), fov)
-    loose = abstention_rate(prob, calibrate(prob, truth, alpha=0.20), fov)
+    strict = review_rates(prob, calibrate(prob, truth, alpha=0.01), fov).review
+    loose = review_rates(prob, calibrate(prob, truth, alpha=0.20), fov).review
     assert strict > loose, "a stronger guarantee must cost more referrals"
 
 
@@ -133,10 +129,80 @@ def test_a_confident_correct_model_abstains_almost_never():
     truth = rng.random(50_000) < 0.1
     prob = np.where(truth, 0.98, 0.02)
     band = calibrate(prob, truth, alpha=0.05)
-    assert abstention_rate(prob, band, np.ones(prob.shape, bool)) < 0.01
+    assert review_rates(prob, band, np.ones(prob.shape, bool)).review < 0.01
 
 
 def test_alpha_must_be_a_probability():
     prob, truth = perfectly_calibrated(n=100)
     with pytest.raises(ValueError, match="alpha"):
         calibrate(prob, truth, alpha=1.5)
+
+
+# --- the two regimes of the conformal band -------------------------------
+
+def test_a_confident_model_produces_empty_sets_not_ambiguous_ones():
+    """The regime the first version of this module wrongly called impossible.
+
+    When the calibrated quantile falls below 0.5 the admissible intervals leave
+    a gap, and uncertain pixels get NO label rather than both. Counting only the
+    both-labels case reported a review rate of zero on real data.
+    """
+    rng = np.random.default_rng(0)
+    truth = rng.random(200_000) < 0.09
+    prob = np.where(truth, rng.beta(6, 2, 200_000), rng.beta(1.4, 12, 200_000))
+
+    band = calibrate(prob, truth, alpha=0.05)
+    rates = review_rates(prob, band, np.ones(prob.shape, bool))
+
+    assert band.quantile < 0.5
+    assert rates.ambiguous == pytest.approx(0.0, abs=1e-6)
+    assert rates.empty > 0.01, "uncertain pixels must surface somewhere"
+    assert rates.review == pytest.approx(rates.empty)
+
+
+def test_a_weak_model_produces_ambiguous_sets_instead():
+    rng = np.random.default_rng(0)
+    truth = rng.random(50_000) < 0.5
+    prob = rng.uniform(0.35, 0.65, 50_000)     # hedging everywhere
+
+    band = calibrate(prob, truth, alpha=0.05)
+    rates = review_rates(prob, band, np.ones(prob.shape, bool))
+
+    assert band.quantile > 0.5
+    assert rates.ambiguous > 0.0
+    assert rates.empty == pytest.approx(0.0, abs=1e-6)
+
+
+def test_the_review_rate_is_u_shaped_in_alpha_not_monotone():
+    """The intuition "a stronger guarantee costs more referrals" is wrong here.
+
+    Review cost is minimised where the calibrated quantile passes through 0.5,
+    and rises on both sides: toward alpha = 0 every pixel collects both labels,
+    toward alpha = 1 every pixel collects none. Asserting monotonicity is what
+    the first version of this test did, and it was simply false.
+    """
+    rng = np.random.default_rng(0)
+    truth = rng.random(300_000) < 0.09
+    prob = np.where(truth, rng.beta(6, 2, 300_000), rng.beta(1.4, 12, 300_000))
+    fov = np.ones(prob.shape, bool)
+
+    rates = {
+        a: review_rates(prob, calibrate(prob, truth, alpha=a), fov).review
+        for a in (0.001, 0.005, 0.05, 0.20)
+    }
+    assert rates[0.005] < rates[0.001], "very tight alpha makes everything ambiguous"
+    assert rates[0.005] < rates[0.05] < rates[0.20], "loose alpha empties the sets"
+
+
+def test_in_the_confident_regime_the_review_rate_tracks_alpha():
+    """A property worth quoting: once the quantile is below 0.5, the share of
+    pixels needing a human is very close to the error budget you asked for."""
+    rng = np.random.default_rng(0)
+    truth = rng.random(300_000) < 0.09
+    prob = np.where(truth, rng.beta(6, 2, 300_000), rng.beta(1.4, 12, 300_000))
+    fov = np.ones(prob.shape, bool)
+
+    for a in (0.05, 0.10, 0.20):
+        band = calibrate(prob, truth, alpha=a)
+        assert band.quantile < 0.5
+        assert review_rates(prob, band, fov).review == pytest.approx(a, abs=0.01)

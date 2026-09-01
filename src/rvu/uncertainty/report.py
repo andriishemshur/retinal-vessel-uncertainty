@@ -33,7 +33,7 @@ from rvu.uncertainty.calibration import (
     fit_temperature,
     reliability_curve,
 )
-from rvu.uncertainty.conformal import abstention_rate, calibrate, empirical_coverage
+from rvu.uncertainty.conformal import calibrate, empirical_coverage, review_rates
 from rvu.uncertainty.ensemble import (
     UncertainPrediction,
     ensemble_predict,
@@ -165,7 +165,8 @@ def build_report(
     # --- steps 4-5: test data, once, with every parameter already frozen ---
     rows: list[ImageUncertainty] = []
     coverages: list[float] = []
-    abstentions: list[float] = []
+    ambiguous: list[float] = []
+    empty: list[float] = []
     report_progress("test images", 0, len(test_items))
     for done, item in enumerate(test_items, start=1):
         prediction, truth, fov = _predict(
@@ -186,7 +187,9 @@ def build_report(
             )
         )
         coverages.append(empirical_coverage(scaled[fov], truth[fov], band))
-        abstentions.append(abstention_rate(scaled, band, fov))
+        rates = review_rates(scaled, band, fov)
+        ambiguous.append(rates.ambiguous)
+        empty.append(rates.empty)
         report_progress("test images", done, len(test_items))
 
     quality = [row.dice for row in rows]
@@ -211,7 +214,9 @@ def build_report(
             "band_high": band.high,
             "target_coverage": 1.0 - alpha,
             "empirical_coverage_mean": float(np.mean(coverages)),
-            "abstention_rate_mean": float(np.mean(abstentions)),
+            "ambiguous_rate_mean": float(np.mean(ambiguous)),
+            "empty_set_rate_mean": float(np.mean(empty)),
+            "review_rate_mean": float(np.mean(ambiguous) + np.mean(empty)),
         },
         "referral": {
             name: {

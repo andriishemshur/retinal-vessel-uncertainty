@@ -337,7 +337,13 @@ def uncertainty(
         f"  conformal    target    {conf['target_coverage']:.3f}"
         f"  ->  measured {conf['empirical_coverage_mean']:.4f}"
     )
-    console.print(f"               abstains  {conf['abstention_rate_mean']:.1%} of in-FOV pixels")
+    console.print(
+        f"               review    {conf['review_rate_mean']:.1%} of in-FOV pixels need a human"
+    )
+    console.print(
+        f"                         ({conf['ambiguous_rate_mean']:.1%} ambiguous, "
+        f"{conf['empty_set_rate_mean']:.1%} unsupported)"
+    )
     console.print("  referral, as a fraction of what a perfect estimator could achieve:")
     for name, stats in s["referral"].items():
         if name != "oracle":
