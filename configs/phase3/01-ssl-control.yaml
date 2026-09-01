@@ -8,6 +8,11 @@
 #
 # It duplicates the earlier labels-12 arm on purpose: rerunning it here means the
 # whole comparison comes from one queue on one code state.
+#
+# Note what 'unlabeled' means in this phase: 15 HRF images whose annotations
+# exist and are deliberately withheld. Simulated scarcity, from the same camera
+# and population as the labeled 12 -- the easiest case a semi-supervised method
+# can be given. An external pool is a separate, harder experiment.
 name: ssl-control
 seed: 0
 

@@ -104,9 +104,12 @@ class SemiSupervisedConfig(StrictModel):
     ramp_fraction: float = Field(
         0.3, gt=0.0, le=1.0, description="Share of training over which that weight ramps in"
     )
-    unlabeled_source: Literal["split", "rfmid"] = Field(
-        "split", description="'split' uses the held-out training images; 'rfmid' uses an "
-        "external pool from a different imaging distribution"
+    unlabeled_source: Literal["split"] = Field(
+        "split",
+        description="Where the unlabeled images come from. Only 'split' is implemented: "
+        "the held-out HRF training images, whose labels are deliberately ignored. An "
+        "external pool from a different imaging distribution (RFMiD) is planned; the "
+        "option is absent rather than accepted-and-ignored until it exists",
     )
 
     @field_validator("confidence_high")

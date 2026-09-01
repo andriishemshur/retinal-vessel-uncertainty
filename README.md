@@ -155,6 +155,12 @@ architecture better".
 - **One dataset.** Out-of-distribution evaluation on DRIVE, CHASE_DB1 and STARE
   is planned but not done, so nothing here speaks to generalisation across
   cameras or populations.
+- **The unlabeled images are not really unlabeled.** The semi-supervised arms
+  hold out the annotations of 15 HRF images rather than using an external pool.
+  That is the standard protocol and it buys a known ceiling -- the same images
+  with their real labels reach 0.8072 -- but it is the easiest case there is:
+  identical camera, clinic and population. An external pool (RFMiD, as the 2024
+  thesis used) is the harder and more realistic test and has not been run.
 - **Bitwise GPU determinism is not established.** Two runs of one config agreed
   to four decimals; a third with an identical config did not. Deterministic
   algorithms have since been enabled and the claim is pending re-test. The
