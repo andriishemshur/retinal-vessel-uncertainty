@@ -68,6 +68,44 @@ def confidence_mask(
     return out
 
 
+def confidence_quantile_mask(
+    prob: FloatArray, fov: BoolArray, *, keep: float
+) -> BoolArray:
+    """Keep the most confident `keep` share of in-FOV pixels, per image.
+
+    Fixed probability thresholds turned out to be a poor axis. A trained
+    segmentation network's confidence is sharply bimodal: on the 12-image
+    teacher, 97.3% of in-FOV pixels already sit outside the band (0.2, 0.8), so
+    widening or narrowing that band moves a percent or two and two "different"
+    filter settings run the same experiment twice.
+
+    A quantile says what it does -- `keep=0.7` trains on the 70% of pixels the
+    teacher is surest about, whatever probabilities that turns out to mean --
+    and it adapts per image, so an unusually hard image contributes
+    proportionally less instead of being dropped whole.
+
+    It has a second property worth stating, because it removes a whole question:
+    **this filter is invariant to calibration.** Temperature scaling is
+    monotone, so it cannot reorder pixels by confidence and cannot move one
+    across the 0.5 boundary. Calibrating the teacher before generating
+    pseudo-labels would therefore change nothing here -- neither the hard labels
+    nor which pixels are kept. Under a fixed probability band it would change
+    both.
+    """
+    if not 0.0 < keep <= 1.0:
+        raise ValueError(f"keep must be in (0, 1], got {keep}")
+    mask = np.asarray(fov, dtype=bool)
+    if not mask.any():
+        raise ValueError("the field-of-view mask is empty")
+
+    confidence = np.abs(np.asarray(prob, dtype=np.float32) - 0.5)
+    if keep >= 1.0:
+        return mask
+    cutoff = float(np.quantile(confidence[mask], 1.0 - keep))
+    out: BoolArray = (confidence >= cutoff) & mask
+    return out
+
+
 def coverage(prob: FloatArray, fov: BoolArray, *, low: float = 0.2, high: float = 0.8) -> float:
     """Share of in-FOV pixels the confidence filter keeps.
 

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class StrictModel(BaseModel):
@@ -96,8 +96,12 @@ class SemiSupervisedConfig(StrictModel):
     pseudo_dir: Path | None = Field(
         None, description="Directory of .npz pseudo-labels from `rvu pseudo-labels`"
     )
-    confidence_low: float = Field(0.2, gt=0.0, lt=1.0)
-    confidence_high: float = Field(0.8, gt=0.0, lt=1.0)
+    keep_confident: float = Field(
+        1.0, gt=0.0, le=1.0,
+        description="Share of in-FOV pixels to train on, most-confident-first. A quantile "
+        "rather than a probability band: the teacher puts 97.3% of pixels outside "
+        "(0.2, 0.8), so bands are not a usable axis. Also invariant to calibration",
+    )
     unlabeled_weight: float = Field(
         1.0, ge=0.0, description="Final weight on the unlabeled term, after the ramp"
     )
@@ -111,14 +115,6 @@ class SemiSupervisedConfig(StrictModel):
         "external pool from a different imaging distribution (RFMiD) is planned; the "
         "option is absent rather than accepted-and-ignored until it exists",
     )
-
-    @field_validator("confidence_high")
-    @classmethod
-    def _ordered(cls, value: float, info: ValidationInfo) -> float:
-        low = info.data.get("confidence_low")
-        if low is not None and value <= low:
-            raise ValueError(f"confidence_high ({value}) must exceed confidence_low ({low})")
-        return value
 
 
 class ExperimentConfig(StrictModel):

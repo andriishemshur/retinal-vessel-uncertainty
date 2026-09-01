@@ -1,0 +1,54 @@
+# Pseudo-labeling, training on the 90% of pixels the teacher is surest about.
+#
+# The filter is a quantile, not a probability band. This teacher already puts
+# 97.3% of in-FOV pixels outside (0.2, 0.8), so bands move a percent or two and
+# cannot serve as an axis. A quantile also happens to be invariant to
+# calibration -- temperature scaling is monotone, so it reorders nothing --
+# which removes the question of whether to calibrate the teacher first.
+#
+# Identical to 01-ssl-control in every other respect. The only difference
+# between this arm and the control is the unlabeled data.
+name: ssl-pseudo-top90
+seed: 0
+
+data:
+  root: ~/data/hrf
+  dataset: hrf
+  test_fraction: 0.3
+  val_fraction: 0.2
+  split_seed: 0
+  n_labeled: 12
+
+semi:
+  enabled: true
+  pseudo_dir: ~/data/pseudo-12
+  keep_confident: 0.9
+  unlabeled_weight: 1.0
+  ramp_fraction: 0.3
+  unlabeled_source: split
+
+model:
+  architecture: unet
+  base_channels: 32
+  depth: 4
+  dropout: 0.0
+  pretrained: true
+
+train:
+  patch_size: 512
+  batch_size: 4
+  grad_accum_steps: 1
+  epochs: 100
+  lr: 0.001
+  weight_decay: 0.0001
+  patches_per_image: 10
+  num_workers: 4
+  dice_weight: 0.5
+  amp: true
+  val_every: 5
+
+eval:
+  tile: 512
+  overlap: 0.25
+  threshold: 0.5
+  tune_threshold: true

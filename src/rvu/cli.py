@@ -117,8 +117,7 @@ def train(
         unlabeled_dataset = PseudoPatchDataset(
             [images[i] for i in split.train_unlabeled],
             cfg.semi.pseudo_dir.expanduser(),
-            low=cfg.semi.confidence_low,
-            high=cfg.semi.confidence_high,
+            keep=cfg.semi.keep_confident,
             patch_size=cfg.train.patch_size,
             patches_per_image=cfg.train.patches_per_image,
             augment=True,
@@ -502,6 +501,7 @@ def pseudo_labels(
     teacher: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
     out: Annotated[Path, typer.Option("--out")] = Path("data/pseudo"),
     device: Annotated[str, typer.Option("--device")] = "cuda",
+    members: Annotated[list[Path] | None, typer.Option("--member")] = None,
 ) -> None:
     """Generate pseudo-labels for the unlabeled split, from a trained teacher.
 
@@ -533,19 +533,45 @@ def pseudo_labels(
         )
         raise typer.Exit(code=1)
 
-    state = torch.load(teacher / "best.pt", map_location=device, weights_only=False)
-    model = build_model(ExperimentConfig.model_validate(state["config"]).model)
-    model.load_state_dict(state["model_state_dict"])
-    model.to(device).eval()
+    # Every teacher must have been trained on the same labeled subset. A member
+    # trained on more images would carry the unlabeled images' real annotations
+    # into the pseudo-labels -- a leak that inflates the result invisibly.
+    teachers: list[torch.nn.Module] = []
+    val_dices: list[float] = []
+    for directory in [teacher, *(members or [])]:
+        state = torch.load(directory / "best.pt", map_location=device, weights_only=False)
+        member_cfg = ExperimentConfig.model_validate(state["config"])
+        if member_cfg.data.n_labeled != cfg.data.n_labeled:
+            console.print(
+                f"[red]{directory.name} was trained with n_labeled="
+                f"{member_cfg.data.n_labeled}, the teacher with {cfg.data.n_labeled}. "
+                "Mixing them would leak the unlabeled images' real labels.[/red]"
+            )
+            raise typer.Exit(code=1)
+        model = build_model(member_cfg.model)
+        model.load_state_dict(state["model_state_dict"])
+        teachers.append(model.to(device).eval())
+        val_dices.append(float(state["val_dice"]))
 
+    label = "ensemble" if len(teachers) > 1 else "single model"
     console.print(
-        f"teacher [bold]{cfg.name}[/bold] (val Dice {state['val_dice']:.4f}) "
-        f"-> {len(unlabeled)} unlabeled images"
+        f"teacher [bold]{cfg.name}[/bold] ({label} of {len(teachers)}, "
+        f"val Dice {sum(val_dices) / len(val_dices):.4f}) -> {len(unlabeled)} unlabeled images"
     )
-    predictions = predict_all(
-        model, [images[i] for i in unlabeled], device=device,
-        tile=cfg.eval.tile, overlap=cfg.eval.overlap,
-    )
+
+    items = [images[i] for i in unlabeled]
+    per_member = [
+        predict_all(m, items, device=device, tile=cfg.eval.tile, overlap=cfg.eval.overlap)
+        for m in teachers
+    ]
+    predictions = per_member[0]
+    if len(per_member) > 1:
+        import numpy as np
+
+        for index, prediction in enumerate(predictions):
+            prediction.prob[...] = np.mean(
+                [member[index].prob for member in per_member], axis=0
+            )
 
     out.mkdir(parents=True, exist_ok=True)
     table = Table(title=f"pseudo-labels -> {out}")
@@ -567,9 +593,10 @@ def pseudo_labels(
     (out / "source.json").write_text(
         json.dumps(
             {
-                "teacher_run": teacher.name,
+                "teacher_runs": [teacher.name, *[d.name for d in (members or [])]],
                 "teacher_commit": manifest["git"]["commit"],
-                "teacher_val_dice": state["val_dice"],
+                "teacher_val_dice_mean": sum(val_dices) / len(val_dices),
+                "teacher_n_labeled": cfg.data.n_labeled,
                 "images": unlabeled,
                 "mean_retained": sum(kept) / len(kept),
             },

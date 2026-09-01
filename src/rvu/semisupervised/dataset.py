@@ -22,7 +22,7 @@ import torch
 from rvu.data.hrf import HRFImage, load_mask, load_rgb
 from rvu.data.patches import PatchDataset, _Prepared
 from rvu.data.preprocess import normalize
-from rvu.semisupervised.pseudo import confidence_mask, load
+from rvu.semisupervised.pseudo import confidence_quantile_mask, load
 
 
 class PseudoPatchDataset(PatchDataset):
@@ -30,8 +30,8 @@ class PseudoPatchDataset(PatchDataset):
 
     Args:
         pseudo_dir: directory of `.npz` files written by `rvu pseudo-labels`.
-        low, high: pixels whose predicted probability falls between these are
-            dropped from the loss. Not labelled background -- dropped.
+        keep: share of in-FOV pixels to train on, most-confident-first. Excluded
+            pixels are dropped from the loss, never labelled background.
     """
 
     def __init__(
@@ -39,12 +39,11 @@ class PseudoPatchDataset(PatchDataset):
         items: list[HRFImage],
         pseudo_dir: Path,
         *,
-        low: float = 0.2,
-        high: float = 0.8,
+        keep: float = 1.0,
         **kwargs: object,
     ) -> None:
         self._pseudo_dir = Path(pseudo_dir)
-        self._low, self._high = low, high
+        self._keep = keep
         self.retained: dict[str, float] = {}
         super().__init__(items, **kwargs)  # type: ignore[arg-type]
 
@@ -63,7 +62,7 @@ class PseudoPatchDataset(PatchDataset):
                 f"image is {fov.shape} -- it was generated for a different image"
             )
 
-        usable = confidence_mask(pseudo.prob, fov, low=self._low, high=self._high)
+        usable = confidence_quantile_mask(pseudo.prob, fov, keep=self._keep)
         self.retained[item.image_id] = float(usable[fov].mean())
 
         return _Prepared(
