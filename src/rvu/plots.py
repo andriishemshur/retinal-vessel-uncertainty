@@ -139,3 +139,43 @@ def referral_plot(
     fig.savefig(path, dpi=160, bbox_inches="tight", facecolor=SURFACE)
     plt.close(fig)
     return path
+
+
+def pixel_referral_plot(
+    curve: list[dict[str, float]],
+    path: Path,
+    *,
+    title: str = "Quality against human review",
+) -> Path:
+    """Dice after a reviewer corrects the most uncertain share of each image.
+
+    Plotted against the random-review line, because this curve rises whatever
+    the uncertainty map contains -- correcting pixels at random improves Dice
+    too. Only the gap between the two curves is evidence that the uncertainty
+    estimate carries information.
+    """
+    fig, ax = plt.subplots(figsize=(6.5, 4.4))
+    fig.patch.set_facecolor(SURFACE)
+
+    x = np.array([row["review_fraction"] for row in curve]) * 100.0
+    for i, (key, name, colour) in enumerate(
+        (("dice_guided", "uncertainty-guided", SERIES[0]), ("dice_random", "random review", MUTED))
+    ):
+        y = np.array([row[key] for row in curve])
+        ax.plot(x, y, color=colour, linewidth=2.0, dashes=DASHES[i % len(DASHES)], zorder=3)
+        ax.plot(x, y, "o", color=colour, markersize=4.5, zorder=4)
+        ax.annotate(
+            name, xy=(x[-1], y[-1]), xytext=(8, 0), textcoords="offset points",
+            color=colour, fontsize=9.5, va="center", fontweight="bold",
+        )
+
+    ax.set_xlabel("share of the image reviewed by a human (%)", color=INK, fontsize=10)
+    ax.set_ylabel("Dice of the corrected output", color=INK, fontsize=10)
+    ax.set_title(title, color=INK, fontsize=12, loc="left", pad=12)
+    ax.set_xlim(-0.5, x[-1] * 1.45)
+    _style(ax)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=160, bbox_inches="tight", facecolor=SURFACE)
+    plt.close(fig)
+    return path

@@ -256,7 +256,7 @@ def uncertainty(
 
     from rvu.config import ExperimentConfig
     from rvu.models.factory import build_model
-    from rvu.plots import referral_plot, reliability_diagram
+    from rvu.plots import pixel_referral_plot, referral_plot, reliability_diagram
     from rvu.seeding import seed_everything
     from rvu.uncertainty.report import build_report
 
@@ -325,6 +325,10 @@ def uncertainty(
     referral_plot(
         figures["referral"], run / "referral.png",
         title=f"Quality against automated coverage — {cfg.name}",
+    )
+    pixel_referral_plot(
+        figures["pixel_referral"], run / "pixel-referral.png",
+        title=f"Quality against human review — {cfg.name}",
     )
     (run / "uncertainty.json").write_text(json.dumps(report.to_dict(), indent=2) + "\n")
 

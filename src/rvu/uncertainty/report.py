@@ -39,10 +39,16 @@ from rvu.uncertainty.ensemble import (
     ensemble_predict,
     mc_dropout_predict,
 )
+from rvu.uncertainty.pixel_referral import (
+    pixel_referral_curve,
+    random_referral_baseline,
+    review_to_reach,
+)
 from rvu.uncertainty.referral import (
     area_under_referral_curve,
     oracle_curve,
     referral_curve,
+    referral_significance,
 )
 
 
@@ -167,6 +173,9 @@ def build_report(
     coverages: list[float] = []
     ambiguous: list[float] = []
     empty: list[float] = []
+    guided_curves: list[list[float]] = []
+    chance_curves: list[list[float]] = []
+    guided_points: list[float] = []
     report_progress("test images", 0, len(test_items))
     for done, item in enumerate(test_items, start=1):
         prediction, truth, fov = _predict(
@@ -190,6 +199,14 @@ def build_report(
         rates = review_rates(scaled, band, fov)
         ambiguous.append(rates.ambiguous)
         empty.append(rates.empty)
+
+        # Pixel-level referral: five million decisions per image instead of one,
+        # which is what makes this comparison resolvable at all.
+        guided = pixel_referral_curve(scaled, truth, fov, entropy, threshold=threshold)
+        chance = random_referral_baseline(scaled, truth, fov, threshold=threshold)
+        guided_curves.append([point.dice for point in guided])
+        chance_curves.append([point.dice for point in chance])
+        guided_points = [point.review_fraction for point in guided]
         report_progress("test images", done, len(test_items))
 
     quality = [row.dice for row in rows]
@@ -205,6 +222,16 @@ def build_report(
     )
     ceiling = area_under_referral_curve(curves["oracle"])
     floor = float(np.mean(quality))
+    guided_mean = np.mean(np.array(guided_curves), axis=0)
+    chance_mean = np.mean(np.array(chance_curves), axis=0)
+    pixel_curve = [
+        {"review_fraction": f, "dice_guided": float(g), "dice_random": float(c)}
+        for f, g, c in zip(guided_points, guided_mean, chance_mean, strict=True)
+    ]
+    from rvu.uncertainty.pixel_referral import PixelReferralPoint
+
+    figures["pixel_referral"] = pixel_curve
+
     report.summary = {
         "val_ece_before": ece_before,
         "val_ece_after": ece_after,
@@ -217,6 +244,28 @@ def build_report(
             "ambiguous_rate_mean": float(np.mean(ambiguous)),
             "empty_set_rate_mean": float(np.mean(empty)),
             "review_rate_mean": float(np.mean(ambiguous) + np.mean(empty)),
+        },
+        "pixel_referral": {
+            "curve": pixel_curve,
+            "review_for_dice_0.90": review_to_reach(
+                [PixelReferralPoint(row["review_fraction"], row["dice_guided"])
+                 for row in pixel_curve], 0.90
+            ),
+            "review_for_dice_0.95": review_to_reach(
+                [PixelReferralPoint(row["review_fraction"], row["dice_guided"])
+                 for row in pixel_curve], 0.95
+            ),
+        },
+        # With twelve test images the image-level curve has a null standard
+        # deviation around 30%, so the observed value is reported next to that
+        # null rather than on its own.
+        "referral_significance": {
+            "entropy": referral_significance(
+                quality, [row.entropy for row in rows], seed=seed
+            ),
+            "disagreement": referral_significance(
+                quality, [row.disagreement for row in rows], seed=seed
+            ),
         },
         "referral": {
             name: {

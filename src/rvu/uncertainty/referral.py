@@ -102,6 +102,55 @@ def area_under_referral_curve(points: Sequence[ReferralPoint]) -> float:
     return float(np.trapezoid(y, x) / (x[-1] - x[0]))
 
 
+def referral_significance(
+    quality: Sequence[float],
+    uncertainty: Sequence[float],
+    *,
+    n_permutations: int = 20_000,
+    seed: int = 0,
+) -> dict[str, float]:
+    """Where the observed referral gain sits among random orderings of the same images.
+
+    This is the check that decides whether a referral result may be interpreted
+    at all. With twelve test images the curve has twelve points, and
+    `fraction_of_oracle` is a ratio of two small differences -- a number that can
+    swing wildly on ordering alone. Reporting it without a null distribution
+    invites reading noise as a finding, in either direction.
+
+    The null shuffles the uncertainty values, leaving the quality scores
+    untouched, so it measures exactly the quantity at issue: how much of the gain
+    comes from *ranking the images correctly* rather than from the spread of
+    their scores.
+
+    Returns:
+        observed, the null mean and standard deviation, the percentile the
+        observed value occupies, and a two-sided p-value.
+    """
+    q = np.asarray(quality, dtype=float)
+    u = np.asarray(uncertainty, dtype=float)
+    floor = float(q.mean())
+    ceiling = area_under_referral_curve(oracle_curve(q))
+    if ceiling <= floor:
+        raise ValueError("every image scores the same; referral cannot be assessed")
+
+    def fraction(order_by: np.ndarray) -> float:
+        area = area_under_referral_curve(referral_curve(q, order_by))
+        return (area - floor) / (ceiling - floor)
+
+    observed = fraction(u)
+    rng = np.random.default_rng(seed)
+    null = np.array([fraction(rng.permutation(u)) for _ in range(n_permutations)])
+
+    return {
+        "observed": observed,
+        "null_mean": float(null.mean()),
+        "null_std": float(null.std(ddof=1)),
+        "percentile": float((null < observed).mean() * 100.0),
+        "p_value": float((np.abs(null - null.mean()) >= abs(observed - null.mean())).mean()),
+        "n_permutations": float(n_permutations),
+    }
+
+
 def oracle_curve(quality: Sequence[float]) -> list[ReferralPoint]:
     """The best any uncertainty estimate could do: refer the genuinely worst images.
 

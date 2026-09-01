@@ -53,3 +53,15 @@ def test_referral_plot_accepts_a_single_curve(tmp_path):
         {"ensemble": referral_curve([0.7, 0.8], [0.4, 0.2])}, tmp_path / "one.png"
     )
     assert path.exists()
+
+
+def test_pixel_referral_plot_renders(tmp_path):
+    from rvu.plots import pixel_referral_plot
+
+    curve = [
+        {"review_fraction": f, "dice_guided": 0.81 + 3.0 * f, "dice_random": 0.81 + 0.9 * f}
+        for f in (0.0, 0.005, 0.01, 0.02, 0.05)
+    ]
+    path = pixel_referral_plot(curve, tmp_path / "pixel.png")
+    assert path.exists()
+    assert path.stat().st_size > 10_000
