@@ -1,83 +1,199 @@
 # Retinal vessel segmentation under label scarcity — a 2026 re-evaluation
 
-In 2024 I wrote a bachelor's thesis asking how to segment retinal vessels when
-almost no annotated data is available. The answer at the time was
-semi-supervised learning: pseudo-labeling and denoising pretraining on top of a
-U-Net, reaching a reported Dice of 0.819.
+In 2024 I wrote a bachelor's thesis on segmenting retinal vessels when almost no
+annotated data is available. It concluded that transfer learning from ImageNet
+gave a notable improvement — Dice 0.776 to 0.819 — and that semi-supervised
+pseudo-labeling was similarly effective.
 
-Two years later that answer deserves a re-examination, and the thesis deserves
-an audit. This repository asks three questions:
+Two years later I went back and audited my own code before trusting any of it.
+The audit is [`docs/audit-2024.md`](docs/audit-2024.md); this repository is the
+study rebuilt on top of it.
 
-1. **Does the 2024 result hold up?** The original code is reviewed for the
-   defects that inflate student segmentation results — above all leakage of the
-   test set into model selection, and patch-level splitting. Findings are
-   written up in [`docs/audit-2024.md`](docs/audit-2024.md).
-2. **Is the 2024 method still the right one?** Pseudo-labeling is compared
-   against consistency regularisation and self-supervised encoders, and against
-   segmentation foundation models (SAM 2, MedSAM) that did not exist in usable
-   form when the thesis was written.
-3. **Could any of it be deployed?** A segmentation model that is accurate on
-   average but silently confident when it is wrong is not usable in a clinical
-   pipeline. The study measures calibration, derives conformal prediction sets
-   with guaranteed coverage, and reports a referral curve: how much of the
-   workload can be automated at a given quality, and how much must go to a
-   human.
+**The headline result is not a Dice score.** It is this: a reviewer who corrects
+5% of each image raises Dice from 0.81 to 0.91, where correcting a random 5%
+reaches only 0.82. That sentence is what a segmentation model has to be able to
+support before anyone can deploy it, and producing it honestly is what the rest
+of this repository is for.
 
-Question 3 is the point of the project. Questions 1 and 2 exist to give it
-something honest to measure.
+## What the audit found
 
-## Method notes
+The defect I expected — patch-level leakage between training and test — is not
+there. The 2024 split was at image level with a fixed seed, and the test set was
+physically separate. What I found instead:
 
-- **Data.** DRIVE for training and in-distribution testing. CHASE_DB1 and STARE
-  are held out entirely as out-of-distribution test sets — a model's confidence
-  should rise on data it has seen the like of and fall on data it has not, and
-  that claim is only testable if the OOD data is never trained on.
-- **Metrics.** Dice, clDice and AUC-PR, computed per image and aggregated with
-  bootstrap confidence intervals. Accuracy is deliberately absent: with roughly
-  10% vessel pixels, predicting "background" everywhere already scores ~90%.
-- **Comparisons.** Model differences are reported through a paired bootstrap on
-  per-image scores. With 20 test images, a one-point Dice difference is not
-  evidence of anything, and the study says so where that is the case.
-- **Splitting.** Always at image level, before patching, with a recorded seed.
-  Enforced by `assert_disjoint` and by the tests in `tests/test_splits.py`.
+- **Every reported precision and recall measured nothing.** One line called
+  `argmax` over a length-1 channel axis, so both metrics were computed against
+  an all-zero prediction. The reported bands match the dataset's vessel density
+  under that hypothesis, and they barely move while Dice spans 0.707 to 0.819.
+- **The semi-supervised arm trained in evaluation mode.** `model.train()` sat
+  outside the epoch loop and `model.eval()` inside it, so 49 of 50 epochs ran
+  with BatchNorm frozen — in the experiment that was the thesis's contribution.
+- **Its comparison changed four things at once** — pseudo-labels, loss function,
+  learning rate and validation split — and resumed from the baseline checkpoint,
+  with no control arm.
+- **Evaluation ran on unseeded random 128×128 crops**, not whole images, so no
+  number was reproducible or comparable to published work. An empty crop scores
+  accuracy 1.0 and Dice 0.0 simultaneously, which means the reported Dice may
+  have been *pessimistic* rather than inflated.
 
-## Status
+Fourteen findings across three severity levels, two verified numerically rather
+than asserted (`docs/audit-verification/`).
 
-| Phase | | Status |
+## Results
+
+Whole-image Dice inside the field of view, 12 held-out test images, five seeds
+per architecture:
+
+| arm | Dice | note |
 |---|---|---|
-| 0 | Audit of the 2024 code | pending |
-| 1 | Repository foundation | in progress |
-| 2 | Reproduced baseline (U-Net, ResNet34-U-Net) | pending |
-| 3 | Semi-supervised methods, label-efficiency curve | pending |
-| 4 | Foundation models: SAM 2, MedSAM, LoRA fine-tune | pending |
-| 5 | Uncertainty, calibration, conformal prediction, referral | pending |
-| 6 | Model card, demo, packaging | pending |
+| custom U-Net | **0.8065 ± 0.0013** | no pretraining |
+| ResNet34 encoder + ImageNet | 0.8052 ± 0.0016 | p = 0.21 vs the U-Net |
+| ResNet34 encoder from scratch | 0.7964 | significantly worse |
+| 12 labeled images (of 27) | 0.7895 | significantly worse |
+| 6 labeled images | 0.7712 | |
+| 3 labeled images | 0.7578 | |
 
-Results tables will be filled in as phases complete. Nothing is reported here
-before it has been run.
+### The thesis's main claim does not reproduce
 
-## Layout
+Transfer learning does not beat a plain U-Net here: 0.8052 against 0.8065, exact
+permutation test over all 252 arrangements, p = 0.21. Pretraining does help the
+ResNet34 encoder (0.8052 against 0.7964 from scratch) — but the ResNet34 encoder
+does not help over a plain U-Net, so the two effects cancel.
 
-```
-src/rvu/
-  data/        splits and dataset loading
-  models/      architectures
-  metrics/     per-image segmentation metrics, bootstrap inference
-  training/    training loops
-  uncertainty/ ensembles, calibration, conformal prediction, referral
-tests/         the split and metric code is tested; it is what every number rests on
-docs/          audit and write-ups
-configs/       experiment configuration
-```
+The pretrained arm also peaks at epoch 9–14 against the custom net's 34 and
+drives training loss to 0.025 against 0.087. It memorises 27 images far faster.
+
+### The aggregate hides where the model actually fails
+
+| clinical group | Dice | AUC-PR |
+|---|---|---|
+| healthy | 0.854 | 0.939 |
+| diabetic retinopathy | 0.779 | 0.861 |
+| glaucoma | 0.777 | 0.859 |
+
+Healthy retinas separate completely from pathological ones — every healthy image
+scores above every diseased one. Exact permutation test: p = 0.002. Diabetic
+retinopathy and glaucoma are indistinguishable from each other, so the axis is
+pathology in general rather than a specific disease.
+
+The model is worst exactly where the task exists: these images are taken to
+diagnose diabetic retinopathy. And because AUC-PR is threshold-free and shows
+the same 8-point gap, no amount of threshold tuning will close it — the
+difficulty is in the representation.
+
+### Calibration is cheap; knowing which images are hard is not
+
+A five-member deep ensemble, with the temperature and the conformal band both
+fitted on validation:
+
+- temperature 1.42 — the model is overconfident, as segmentation models trained
+  with a Dice loss usually are
+- expected calibration error 0.0156 → 0.0073, from a single scalar
+- conformal prediction at α = 0.05: measured coverage 0.9481 against a target of
+  0.950, with 3.0% of in-FOV pixels flagged as needing review
+
+**Image-level referral could not be measured on this data.** With twelve test
+images the metric has a null standard deviation of 32%, so every estimator
+tested — MC Dropout, deep ensemble, entropy, disagreement — sits within one
+standard deviation of ordering the images at random. Reported as unresolved
+rather than as a result.
+
+**Pixel-level referral resolves cleanly**, and is the more honest deployment
+question anyway, since a reviewer corrects regions rather than whole images:
+
+| reviewed | guided by uncertainty | random review |
+|---|---|---|
+| 1% | 0.8371 | 0.8143 |
+| 5% | **0.9116** | 0.8217 |
+| 10% | 0.9622 | 0.8310 |
+
+So the model knows *where* it errs inside an image, but not *which* images are
+harder. Those are different questions, and it answers the one that matters
+operationally.
+
+## What makes these numbers trustworthy
+
+Each of these is a response to something the audit found.
+
+- **Whole images inside the FOV**, never crops, with metrics computed per image
+  and aggregated with bootstrap intervals.
+- **No accuracy.** Roughly 9% of in-FOV pixels are vessel, so predicting
+  background everywhere scores ~0.91.
+- **clDice alongside Dice**, because Dice is blind to a vessel broken into
+  fragments. The gap between them turned out to be diagnostic: on healthy
+  retinas clDice runs *above* Dice, on pathological ones it does not.
+- **One variable per comparison.** Loss, learning rate, epoch budget, validation
+  split and seed are identical across every arm.
+- **Every fitted parameter comes from validation** — the decision threshold, the
+  temperature, the conformal quantile. The test set is touched once, at the end,
+  by code that can no longer change anything.
+- **Every run writes a manifest** with the commit, the full config, the seed and
+  the image ids of each split.
+
+### Three tests, three answers
+
+The most useful thing this project produced is not a number but a correction.
+Asked whether ImageNet pretraining beats the custom U-Net:
+
+| test | what it accounts for | verdict |
+|---|---|---|
+| overlap of marginal 95% intervals | test-set sampling | indistinguishable |
+| paired bootstrap, one run per arm | test-set sampling, paired | **differs**, −0.0039 |
+| five seeds per arm | test-set *and* training variation | indistinguishable, p = 0.21 |
+
+The paired bootstrap was not wrong about what it measured: those two particular
+trained models really did differ on those twelve images. The single ImageNet run
+it used simply happened to be the weakest of its five. A test answers the
+question it is given, and "did these two runs differ" is not "is this
+architecture better".
+
+## Limitations
+
+- **Twelve test images.** Bootstrap intervals are roughly ±2.4 Dice points wide.
+  Differences smaller than that are not resolvable here, and the image-level
+  referral experiment is not resolvable at all.
+- **One dataset.** Out-of-distribution evaluation on DRIVE, CHASE_DB1 and STARE
+  is planned but not done, so nothing here speaks to generalisation across
+  cameras or populations.
+- **Bitwise GPU determinism is not established.** Two runs of one config agreed
+  to four decimals; a third with an identical config did not. Deterministic
+  algorithms have since been enabled and the claim is pending re-test. The
+  experiment is fully specified and re-runnable; that is a weaker claim than
+  determinism and the audit says so.
+- **Preprocessing is per-image standardisation for every arm**, including the
+  ImageNet-pretrained one, which expects ImageNet channel statistics. This
+  slightly disadvantages that arm. Changing preprocessing along with the
+  architecture would have reintroduced the confound the arm exists to remove.
+- **Conformal coverage assumes exchangeability**, which pixels within one image
+  clearly violate. The guarantee is therefore measured on test data rather than
+  trusted from theory — it came out at 0.9481 against a target of 0.950.
 
 ## Running it
 
 ```bash
 uv sync --extra dev --extra torch
-uv run pytest
-uv run ruff check .
-uv run mypy
+uv run rvu splits  --config configs/baseline.yaml   # verify the data first
+uv run rvu queue   configs/queue/                   # every arm, unattended
+uv run rvu compare --against supervised-unet        # paired comparison
+uv run rvu seeds                                    # across seed replicates
+uv run rvu uncertainty runs/<run>/ --member runs/<other>/
 ```
 
-Training targets a single RTX 3060 Ti (8 GB); the foundation-model fine-tunes
-use LoRA with gradient accumulation to fit that budget.
+Data: **HRF** (45 fundus images, 15 healthy / 15 diabetic retinopathy / 15
+glaucoma), split 27 / 6 / 12 by a stratified, seeded function rather than by
+moving files into folders.
+
+Training targets a single RTX 3060 Ti (8 GB); foundation-model fine-tunes use
+LoRA with gradient accumulation to fit.
+
+## Status
+
+| Phase | | |
+|---|---|---|
+| 0 | Audit of the 2024 code | done |
+| 1 | Repository, splits, metrics, manifests | done |
+| 2 | Supervised arms, seed replicates, per-group analysis | done |
+| 3 | Semi-supervised, with the control arm that never existed | pending |
+| 4 | Foundation models: SAM 2, MedSAM | pending |
+| 5 | Calibration, conformal, referral | core done |
+| 6 | Model card, demo, packaging | in progress |
