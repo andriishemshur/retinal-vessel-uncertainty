@@ -475,6 +475,72 @@ def compare(
 
 
 @app.command()
+def seeds(
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
+    metric: Annotated[str, typer.Option("--metric")] = "dice",
+) -> None:
+    """Compare architectures across their seed replicates.
+
+    This is the comparison that holds training randomness accountable. The paired
+    bootstrap in `compare --against` answers "did these two trained models differ
+    on these test images"; this answers "does one architecture beat the other",
+    which is a different and usually more interesting question.
+    """
+    import json
+
+    from rvu.seed_analysis import compare_seed_groups, group_runs_by_prefix
+
+    manifests = []
+    for path in sorted(runs_dir.glob("*/manifest.json")):
+        data = json.loads(path.read_text())
+        if data.get("metrics", {}).get("test"):
+            manifests.append(data)
+
+    groups = group_runs_by_prefix(
+        manifests,
+        {
+            "custom U-Net": "seed-",
+            "ResNet34+ImageNet": "imagenet-seed-",
+        },
+        metric=metric,
+    )
+    # The seed-0 runs are named after the arm rather than the seed.
+    by_name = {str(d["config"]["name"]): d for d in manifests}
+    for label, origin in (
+        ("custom U-Net", "supervised-unet"),
+        ("ResNet34+ImageNet", "supervised-resnet34-imagenet"),
+    ):
+        if origin in by_name:
+            groups[label].scores.append(
+                float(by_name[origin]["metrics"]["test"]["summary"][metric]["mean"])
+            )
+
+    table = Table(title=f"{metric} across seed replicates")
+    for column in ("arm", "n seeds", "mean", "sd", "range"):
+        table.add_column(column, justify="left" if column == "arm" else "right")
+    for group in groups.values():
+        if not group.scores:
+            continue
+        table.add_row(
+            group.name,
+            str(len(group.scores)),
+            f"{group.mean:.4f}",
+            f"{group.sd:.4f}",
+            f"[{min(group.scores):.4f}, {max(group.scores):.4f}]",
+        )
+    console.print(table)
+
+    populated = [g for g in groups.values() if len(g.scores) >= 2]
+    if len(populated) >= 2:
+        result = compare_seed_groups(populated[0], populated[1])
+        console.print(f"\n  {result.describe()}")
+        console.print(
+            f"  [dim]exact over {result.n_arrangements} arrangements; accounts for "
+            "training variation, which the paired bootstrap holds fixed[/dim]"
+        )
+
+
+@app.command()
 def report(
     manifest_path: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
     metric: Annotated[str, typer.Option("--metric")] = "dice",
