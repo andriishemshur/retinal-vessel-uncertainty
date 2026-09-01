@@ -110,6 +110,17 @@ uv run rvu report runs/<id>/manifest.json
 `queue` skips arms that already have test metrics, so re-running it after a
 crash resumes rather than starting over.
 
+Phase 5, once an arm with dropout has trained:
+
+```bash
+uv run rvu uncertainty runs/<mc-dropout-run>/            # MC Dropout
+uv run rvu uncertainty runs/<a>/ --member runs/<b>/      # deep ensemble
+```
+
+Writes calibration.png, referral.png and uncertainty.json into the run
+directory. Temperature and the conformal band are fitted on validation; the
+test images are predicted once, afterwards.
+
 ## Before committing
 
 ```bash

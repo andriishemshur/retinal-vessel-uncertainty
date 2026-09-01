@@ -233,6 +233,98 @@ def queue(
 
 
 @app.command()
+def uncertainty(
+    run: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
+    members: Annotated[list[Path] | None, typer.Option("--member")] = None,
+    alpha: Annotated[float, typer.Option("--alpha")] = 0.05,
+    samples: Annotated[int, typer.Option("--samples")] = 20,
+    device: Annotated[str, typer.Option("--device")] = "cuda",
+) -> None:
+    """Calibration, conformal abstention and the referral curve for a trained run.
+
+    Pass one run to use MC Dropout (the run must have been trained with
+    model.dropout > 0), or add --member run2 --member run3 to build a deep
+    ensemble instead.
+
+    Every fitted parameter -- temperature, conformal band -- comes from the
+    validation split. The test images are predicted once, at the end, by code
+    that can no longer change anything.
+    """
+    import json
+
+    import torch
+
+    from rvu.config import ExperimentConfig
+    from rvu.models.factory import build_model
+    from rvu.plots import referral_plot, reliability_diagram
+    from rvu.seeding import seed_everything
+    from rvu.uncertainty.report import build_report
+
+    manifest = json.loads((run / "manifest.json").read_text())
+    cfg = ExperimentConfig.model_validate(manifest["config"])
+    seed_everything(cfg.seed)
+
+    directories = [run, *(members or [])]
+    estimator = "mc-dropout" if len(directories) == 1 else "ensemble"
+    if estimator == "mc-dropout" and cfg.model.dropout <= 0.0:
+        console.print(
+            "[red]this run was trained without dropout, so MC Dropout has nothing to "
+            "sample. Train the mc-dropout arm, or pass --member for an ensemble.[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    loaded: list[torch.nn.Module] = []
+    for directory in directories:
+        state = torch.load(directory / "best.pt", map_location=device, weights_only=False)
+        model = build_model(ExperimentConfig.model_validate(state["config"]).model)
+        model.load_state_dict(state["model_state_dict"])
+        loaded.append(model.to(device))
+
+    images, split, test_ids = _partition(cfg)
+    console.print(f"[bold]{estimator}[/bold] over {len(loaded)} model(s), alpha={alpha}")
+
+    report, figures = build_report(
+        loaded,
+        [images[i] for i in split.val],
+        [images[i] for i in test_ids],
+        estimator=estimator,
+        device=device,
+        tile=cfg.eval.tile,
+        overlap=cfg.eval.overlap,
+        threshold=manifest.get("extra", {}).get("threshold", cfg.eval.threshold),
+        n_samples=samples,
+        alpha=alpha,
+        seed=cfg.seed,
+    )
+
+    reliability_diagram(
+        figures["reliability"], run / "calibration.png",
+        title=f"Calibration — {cfg.name} ({estimator})",
+    )
+    referral_plot(
+        figures["referral"], run / "referral.png",
+        title=f"Quality against automated coverage — {cfg.name}",
+    )
+    (run / "uncertainty.json").write_text(json.dumps(report.to_dict(), indent=2) + "\n")
+
+    s = report.summary
+    console.print(f"  temperature            {report.temperature:.3f}")
+    console.print(f"  ECE on val   before    {s['val_ece_before']:.4f}")
+    console.print(f"               after     {s['val_ece_after']:.4f}")
+    conf = s["conformal"]
+    console.print(
+        f"  conformal    target    {conf['target_coverage']:.3f}"
+        f"  ->  measured {conf['empirical_coverage_mean']:.4f}"
+    )
+    console.print(f"               abstains  {conf['abstention_rate_mean']:.1%} of in-FOV pixels")
+    console.print("  referral, as a fraction of what a perfect estimator could achieve:")
+    for name, stats in s["referral"].items():
+        if name != "oracle":
+            console.print(f"    {name:<14} {stats['fraction_of_oracle']:+.1%}")
+    console.print(f"[green]figures and uncertainty.json written to {run}[/green]")
+
+
+@app.command()
 def compare(
     runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
     metric: Annotated[str, typer.Option("--metric")] = "dice",
