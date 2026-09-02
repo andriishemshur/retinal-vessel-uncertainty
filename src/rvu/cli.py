@@ -90,7 +90,7 @@ def train(
     from rvu.training.loop import train as run_training
 
     cfg = load_config(config)
-    seed_everything(cfg.seed)
+    seed_everything(cfg.seed, deterministic=cfg.train.deterministic)
     images, split, test_ids = _partition(cfg)
 
     run_dir = runs_dir / new_run_id(cfg.name)

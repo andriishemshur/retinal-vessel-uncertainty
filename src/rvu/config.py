@@ -71,6 +71,14 @@ class TrainConfig(StrictModel):
     num_workers: int = Field(4, ge=0)
     dice_weight: float = Field(0.5, ge=0.0, le=1.0)
     amp: bool = Field(True, description="Mixed precision; roughly halves memory on the 3060 Ti")
+    deterministic: bool = Field(
+        True,
+        description="Force deterministic CUDA kernels. Costs throughput -- the bilinear "
+        "upsample backward has no fast deterministic implementation and this U-Net's "
+        "decoder uses it at every stage. Kept on by default: a study whose conclusions "
+        "depend on kernel scheduling is not a study. Recorded in every manifest, so a "
+        "run made with it off can never be mistaken for one made with it on",
+    )
     val_every: int = Field(
         1, ge=1, description="Epochs between whole-image validations. Validation is real "
         "inference on whole images, so it is not free"

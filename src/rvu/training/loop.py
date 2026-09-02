@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +40,8 @@ class EpochRecord:
     epoch: int
     train_loss: float
     val_dice: float | None
+    seconds: float = 0.0
+    val_seconds: float = 0.0
 
 
 @dataclass
@@ -115,6 +118,7 @@ def train(
     best_dice, best_epoch = -1.0, -1
 
     for epoch in range(cfg.epochs):
+        started = time.perf_counter()
         model.train()
         running, seen = 0.0, 0
         optimizer.zero_grad(set_to_none=True)
@@ -160,6 +164,9 @@ def train(
         scheduler.step()
         train_loss = running / max(seen, 1)
 
+        train_seconds = time.perf_counter() - started
+        val_started = time.perf_counter()
+
         val_dice: float | None = None
         if (epoch + 1) % cfg.val_every == 0 or epoch + 1 == cfg.epochs:
             model.eval()
@@ -184,15 +191,38 @@ def train(
                     checkpoint,
                 )
 
-        history.append(EpochRecord(epoch=epoch, train_loss=train_loss, val_dice=val_dice))
+        val_seconds = time.perf_counter() - val_started
+        history.append(
+            EpochRecord(
+                epoch=epoch,
+                train_loss=train_loss,
+                val_dice=val_dice,
+                seconds=train_seconds,
+                val_seconds=val_seconds,
+            )
+        )
         if log:
             shown = f"{val_dice:.4f}" if val_dice is not None else "-"
             extra = f"  w_unlab {weight:.2f}" if unlabeled_loader is not None else ""
-            print(f"epoch {epoch:>3}  train_loss {train_loss:.4f}  val_dice {shown}{extra}")
+            timing = f"  {train_seconds:5.1f}s"
+            if val_dice is not None:
+                timing += f" +{val_seconds:.0f}s val"
+            # Timing in the log so "is this slower than last time" is a question
+            # the log answers, rather than one that has to be felt.
+            print(
+                f"epoch {epoch:>3}  train_loss {train_loss:.4f}  "
+                f"val_dice {shown}{extra}{timing}"
+            )
 
     if best_epoch < 0:
         raise RuntimeError("training finished without a single validation pass")
 
+    total = sum(r.seconds + r.val_seconds for r in history)
+    if log:
+        median = sorted(r.seconds for r in history)[len(history) // 2]
+        print(
+            f"finished in {total / 60:.1f} min — median {median:.1f}s per training epoch"
+        )
     (run_dir / "history.json").write_text(
         json.dumps([vars(record) for record in history], indent=2) + "\n"
     )
