@@ -25,6 +25,7 @@ the question "did these two training runs differ".
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from itertools import combinations
 from typing import Any
@@ -91,6 +92,48 @@ def compare_seed_groups(a: SeedGroup, b: SeedGroup) -> SeedComparison:
         p_value=float((np.abs(null) >= abs(observed) - 1e-12).mean()),
         n_arrangements=null.size,
     )
+
+
+# Runs made before the naming convention settled. The convention is
+# "<arm>-seed-<n>"; these predate it and would otherwise each look like a
+# separate one-member group.
+LEGACY_GROUPS = {
+    "seed-": "supervised-unet",
+    "imagenet-seed-": "supervised-resnet34-imagenet",
+    "teacher12-seed-": "ssl-control",
+}
+
+
+def group_key(name: str) -> str:
+    """The arm a run belongs to, from its name.
+
+    `ssl-pseudo-all-seed-3` and `ssl-pseudo-all` are the same arm at different
+    seeds; so are `imagenet-seed-2` and `supervised-resnet34-imagenet`, by the
+    legacy table above.
+    """
+    for prefix, arm in LEGACY_GROUPS.items():
+        if re.fullmatch(rf"{re.escape(prefix)}\d+", name):
+            return arm
+    return re.sub(r"-seed-\d+$", "", name)
+
+
+def group_runs(
+    manifests: list[dict[str, Any]], metric: str = "dice"
+) -> dict[str, SeedGroup]:
+    """Collect every finished run into its arm, by name.
+
+    Replaces the prefix table that had to be edited for each new arm -- a step
+    easy to forget, and one whose omission looks like a missing result rather
+    than a missing line of code.
+    """
+    groups: dict[str, SeedGroup] = {}
+    for data in manifests:
+        arm = group_key(str(data["config"]["name"]))
+        groups.setdefault(arm, SeedGroup(name=arm, scores=[]))
+        groups[arm].scores.append(
+            float(data["metrics"]["test"]["summary"][metric]["mean"])
+        )
+    return groups
 
 
 def group_runs_by_prefix(

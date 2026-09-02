@@ -688,66 +688,87 @@ def pseudo_labels(
 def seeds(
     runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
     metric: Annotated[str, typer.Option("--metric")] = "dice",
+    against: Annotated[str | None, typer.Option("--against")] = None,
 ) -> None:
-    """Compare architectures across their seed replicates.
+    """Compare arms across their seed replicates.
 
     This is the comparison that holds training randomness accountable. The paired
     bootstrap in `compare --against` answers "did these two trained models differ
-    on these test images"; this answers "does one architecture beat the other",
-    which is a different and usually more interesting question.
+    on these test images"; this answers "does one arm beat the other", which is a
+    different and usually more interesting question -- and the one where a single
+    unlucky run once made ImageNet look significant.
     """
     import json
 
-    from rvu.seed_analysis import compare_seed_groups, group_runs_by_prefix
+    from rvu.seed_analysis import compare_seed_groups, group_runs
 
     manifests = []
     for path in sorted(runs_dir.glob("*/manifest.json")):
         data = json.loads(path.read_text())
         if data.get("metrics", {}).get("test"):
             manifests.append(data)
+    if not manifests:
+        console.print("[red]no finished runs found[/red]")
+        raise typer.Exit(code=1)
 
-    groups = group_runs_by_prefix(
-        manifests,
-        {
-            "custom U-Net": "seed-",
-            "ResNet34+ImageNet": "imagenet-seed-",
-        },
-        metric=metric,
-    )
-    # The seed-0 runs are named after the arm rather than the seed.
-    by_name = {str(d["config"]["name"]): d for d in manifests}
-    for label, origin in (
-        ("custom U-Net", "supervised-unet"),
-        ("ResNet34+ImageNet", "supervised-resnet34-imagenet"),
-    ):
-        if origin in by_name:
-            groups[label].scores.append(
-                float(by_name[origin]["metrics"]["test"]["summary"][metric]["mean"])
-            )
+    groups = group_runs(manifests, metric=metric)
+    replicated = {k: g for k, g in groups.items() if len(g.scores) >= 2}
 
     table = Table(title=f"{metric} across seed replicates")
-    for column in ("arm", "n seeds", "mean", "sd", "range"):
+    for column in ("arm", "n", "mean", "sd", "range"):
         table.add_column(column, justify="left" if column == "arm" else "right")
-    for group in groups.values():
-        if not group.scores:
-            continue
+    for name in sorted(groups):
+        group = groups[name]
         table.add_row(
             group.name,
             str(len(group.scores)),
             f"{group.mean:.4f}",
-            f"{group.sd:.4f}",
-            f"[{min(group.scores):.4f}, {max(group.scores):.4f}]",
+            f"{group.sd:.4f}" if len(group.scores) > 1 else "—",
+            f"[{min(group.scores):.4f}, {max(group.scores):.4f}]"
+            if len(group.scores) > 1
+            else "—",
         )
     console.print(table)
 
-    populated = [g for g in groups.values() if len(g.scores) >= 2]
-    if len(populated) >= 2:
-        result = compare_seed_groups(populated[0], populated[1])
-        console.print(f"\n  {result.describe()}")
+    if against is None:
         console.print(
-            f"  [dim]exact over {result.n_arrangements} arrangements; accounts for "
-            "training variation, which the paired bootstrap holds fixed[/dim]"
+            "\n[dim]Pass --against <arm> for exact permutation tests. Arms with a single "
+            "run show no spread: one run cannot be compared with a distribution.[/dim]"
         )
+        return
+
+    if against not in replicated:
+        console.print(
+            f"[red]{against!r} has fewer than two seed replicates — nothing to "
+            "compare against[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    reference = replicated[against]
+    comparison = Table(title=f"exact permutation test against '{against}'")
+    for column in ("arm", "n", "difference", "p", "verdict"):
+        comparison.add_column(column, justify="left" if column in ("arm", "verdict") else "right")
+    for name in sorted(replicated):
+        if name == against:
+            continue
+        result = compare_seed_groups(replicated[name], reference)
+        verdict = (
+            "[green]differs[/green]" if result.p_value < 0.05
+            else "[dim]indistinguishable[/dim]"
+        )
+        comparison.add_row(
+            name,
+            str(len(replicated[name].scores)),
+            f"{result.difference:+.4f}",
+            f"{result.p_value:.3f}",
+            verdict,
+        )
+    console.print()
+    console.print(comparison)
+    console.print(
+        "\n[dim]Accounts for training variation, which the paired bootstrap holds "
+        "fixed at one draw.[/dim]"
+    )
 
 
 @app.command()

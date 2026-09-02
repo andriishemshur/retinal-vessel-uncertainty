@@ -1,0 +1,52 @@
+# Seed replicate 2 of ssl-pseudo-all.
+#
+# Needed because the 12-label control varies by sd 0.0041 across seeds -- 40% of
+# the 0.0103 gap this study is trying to measure. One run of a semi-supervised
+# arm against five runs of the control is the same comparison that briefly made
+# ImageNet look significant, and it was wrong.
+#
+# Named <arm>-seed-<n> so the grouping is mechanical rather than a lookup table.
+name: ssl-pseudo-all-seed-2
+seed: 2
+
+data:
+  root: ~/data/hrf
+  dataset: hrf
+  test_fraction: 0.3
+  val_fraction: 0.2
+  split_seed: 0
+  n_labeled: 12
+
+semi:
+  enabled: true
+  pseudo_dir: ~/data/pseudo-12
+  keep_confident: 1.0
+  unlabeled_weight: 1.0
+  ramp_fraction: 0.3
+  unlabeled_source: split
+
+model:
+  architecture: unet
+  base_channels: 32
+  depth: 4
+  dropout: 0.0
+  pretrained: true
+
+train:
+  patch_size: 512
+  batch_size: 4
+  grad_accum_steps: 1
+  epochs: 100
+  lr: 0.001
+  weight_decay: 0.0001
+  patches_per_image: 10
+  num_workers: 4
+  dice_weight: 0.5
+  amp: true
+  val_every: 5
+
+eval:
+  tile: 512
+  overlap: 0.25
+  threshold: 0.5
+  tune_threshold: true
