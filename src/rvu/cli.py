@@ -257,11 +257,12 @@ def queue(
 
 @app.command()
 def uncertainty(
-    run: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
-    members: Annotated[list[Path] | None, typer.Option("--member")] = None,
+    run: Annotated[str, typer.Argument()],
+    members: Annotated[list[str] | None, typer.Option("--member")] = None,
     alpha: Annotated[float, typer.Option("--alpha")] = 0.05,
     samples: Annotated[int, typer.Option("--samples")] = 20,
     device: Annotated[str, typer.Option("--device")] = "cuda",
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
 ) -> None:
     """Calibration, conformal abstention and the referral curve for a trained run.
 
@@ -283,11 +284,12 @@ def uncertainty(
     from rvu.seeding import seed_everything
     from rvu.uncertainty.report import build_report
 
-    manifest = json.loads((run / "manifest.json").read_text())
+    run_dir = _resolve_run(runs_dir, run)
+    manifest = json.loads((run_dir / "manifest.json").read_text())
     cfg = ExperimentConfig.model_validate(manifest["config"])
     seed_everything(cfg.seed)
 
-    directories = [run, *(members or [])]
+    directories = [run_dir, *[_resolve_run(runs_dir, m) for m in (members or [])]]
     estimator = "mc-dropout" if len(directories) == 1 else "ensemble"
     if estimator == "mc-dropout" and cfg.model.dropout <= 0.0:
         console.print(
@@ -342,18 +344,18 @@ def uncertainty(
         )
 
     reliability_diagram(
-        figures["reliability"], run / "calibration.png",
+        figures["reliability"], run_dir / "calibration.png",
         title=f"Calibration — {cfg.name} ({estimator})",
     )
     referral_plot(
-        figures["referral"], run / "referral.png",
+        figures["referral"], run_dir / "referral.png",
         title=f"Quality against automated coverage — {cfg.name}",
     )
     pixel_referral_plot(
-        figures["pixel_referral"], run / "pixel-referral.png",
+        figures["pixel_referral"], run_dir / "pixel-referral.png",
         title=f"Quality against human review — {cfg.name}",
     )
-    (run / "uncertainty.json").write_text(json.dumps(report.to_dict(), indent=2) + "\n")
+    (run_dir / "uncertainty.json").write_text(json.dumps(report.to_dict(), indent=2) + "\n")
 
     s = report.summary
     console.print(f"  temperature            {report.temperature:.3f}")
@@ -400,7 +402,7 @@ def uncertainty(
         share = pix[f"review_for_dice_{target}"]
         shown = f"{share:.1%} of each image" if share is not None else "not reachable within 20%"
         console.print(f"    Dice {target} needs   {shown}")
-    console.print(f"[green]figures and uncertainty.json written to {run}[/green]")
+    console.print(f"[green]figures and uncertainty.json written to {run_dir}[/green]")
 
 
 @app.command()
@@ -502,6 +504,38 @@ def compare(
     )
 
 
+def _resolve_run(runs_dir: Path, spec: Path | str) -> Path:
+    """Accept either a run directory or an arm name.
+
+    Run directories are timestamped, so referring to them by shell glob is
+    fragile: `runs/*seed-1*` matches the U-Net's seed 1 and also
+    imagenet-seed-1, teacher12-seed-1 and ssl-pseudo-all-seed-1, and the command
+    fails with a wall of paths. Naming the arm is unambiguous, and when an arm
+    has several runs the most recent finished one is used.
+    """
+    candidate = Path(spec)
+    if candidate.is_dir():
+        return candidate
+
+    found = _latest_run(runs_dir, str(spec))
+    if found is not None:
+        return found
+
+    import json
+
+    known = sorted(
+        {
+            json.loads(path.read_text())["config"]["name"]
+            for path in runs_dir.glob("*/manifest.json")
+        }
+    )
+    console.print(
+        f"[red]no finished run named {str(spec)!r}, and no such directory[/red]\n"
+        f"[dim]known arms: {', '.join(known)}[/dim]"
+    )
+    raise typer.Exit(code=1)
+
+
 def _latest_run(runs_dir: Path, name: str) -> Path | None:
     """Most recent finished run with this config name, or None."""
     import json
@@ -541,13 +575,6 @@ def phase3(
     def run_queue(directory: Path) -> None:
         queue(directory=directory, runs_dir=runs_dir, device=device, skip_done=True)
 
-    def teacher_of(name: str) -> Path:
-        found = _latest_run(runs_dir, name)
-        if found is None:
-            console.print(f"[red]{name} has no finished run; cannot continue[/red]")
-            raise typer.Exit(code=1)
-        return found
-
     console.rule("[bold]1-3  single-teacher pseudo-labeling")
     if _latest_run(runs_dir, "ssl-control") is None:
         train(
@@ -558,7 +585,7 @@ def phase3(
     else:
         console.print("[dim]ssl-control already trained — reusing it[/dim]")
     pseudo_labels(
-        teacher=teacher_of("ssl-control"), out=data_root / "pseudo-12", device=device
+        teacher="ssl-control", out=data_root / "pseudo-12", device=device, runs_dir=runs_dir
     )
     run_queue(Path("configs/phase3"))
 
@@ -569,10 +596,11 @@ def phase3(
     console.rule("[bold]4-6  ensemble teacher")
     run_queue(Path("configs/seeds-12"))
     pseudo_labels(
-        teacher=teacher_of("ssl-control"),
+        teacher="ssl-control",
         out=data_root / "pseudo-12-ens",
         device=device,
-        members=[teacher_of(f"teacher12-seed-{i}") for i in (1, 2, 3, 4)],
+        members=[f"teacher12-seed-{i}" for i in (1, 2, 3, 4)],
+        runs_dir=runs_dir,
     )
     run_queue(Path("configs/phase3-ens"))
 
@@ -582,10 +610,11 @@ def phase3(
 
 @app.command()
 def pseudo_labels(
-    teacher: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
+    teacher: Annotated[str, typer.Argument()],
     out: Annotated[Path, typer.Option("--out")] = Path("data/pseudo"),
     device: Annotated[str, typer.Option("--device")] = "cuda",
-    members: Annotated[list[Path] | None, typer.Option("--member")] = None,
+    members: Annotated[list[str] | None, typer.Option("--member")] = None,
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
 ) -> None:
     """Generate pseudo-labels for the unlabeled split, from a trained teacher.
 
@@ -604,7 +633,8 @@ def pseudo_labels(
     from rvu.seeding import seed_everything
     from rvu.semisupervised.pseudo import PseudoLabel, coverage, save
 
-    manifest = json.loads((teacher / "manifest.json").read_text())
+    teacher_dir = _resolve_run(runs_dir, teacher)
+    manifest = json.loads((teacher_dir / "manifest.json").read_text())
     cfg = ExperimentConfig.model_validate(manifest["config"])
     seed_everything(cfg.seed)
 
@@ -622,7 +652,7 @@ def pseudo_labels(
     # into the pseudo-labels -- a leak that inflates the result invisibly.
     teachers: list[torch.nn.Module] = []
     val_dices: list[float] = []
-    for directory in [teacher, *(members or [])]:
+    for directory in [teacher_dir, *[_resolve_run(runs_dir, m) for m in (members or [])]]:
         state = torch.load(directory / "best.pt", map_location=device, weights_only=False)
         member_cfg = ExperimentConfig.model_validate(state["config"])
         if member_cfg.data.n_labeled != cfg.data.n_labeled:
@@ -677,7 +707,7 @@ def pseudo_labels(
     (out / "source.json").write_text(
         json.dumps(
             {
-                "teacher_runs": [teacher.name, *[d.name for d in (members or [])]],
+                "teacher_runs": [teacher_dir.name, *[str(m) for m in (members or [])]],
                 "teacher_commit": manifest["git"]["commit"],
                 "teacher_val_dice_mean": sum(val_dices) / len(val_dices),
                 "teacher_n_labeled": cfg.data.n_labeled,
@@ -856,8 +886,9 @@ def diagnose(
 
 @app.command()
 def robustness(
-    runs: Annotated[list[Path], typer.Argument(exists=True, file_okay=False)],
+    arms: Annotated[list[str], typer.Argument()],
     device: Annotated[str, typer.Option("--device")] = "cuda",
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
 ) -> None:
     """Does the ranking of these arms survive a one-pixel change in the annotation?
 
@@ -885,7 +916,8 @@ def robustness(
     modes = ("as-is", "grown", "shrunk")
     results: dict[str, dict[str, float]] = {}
 
-    for run in runs:
+    for arm in arms:
+        run = _resolve_run(runs_dir, arm)
         manifest = json.loads((run / "manifest.json").read_text())
         cfg = ExperimentConfig.model_validate(manifest["config"])
         seed_everything(cfg.seed, deterministic=cfg.train.deterministic)
