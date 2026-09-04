@@ -1445,6 +1445,7 @@ def phase4(
     trainer: Annotated[str, typer.Option("--trainer")] = "nnUNetTrainer_250epochs",
     fold: Annotated[int, typer.Option("--fold")] = 0,
     smoke: Annotated[bool, typer.Option("--smoke")] = False,
+    skip: Annotated[str, typer.Option("--skip", help="comma-separated arm names")] = "",
 ) -> None:
     """Every Phase 4 arm in one command, cheapest first, continuing past failures.
 
@@ -1482,7 +1483,13 @@ def phase4(
     work_root = work.expanduser()
     outcomes: list[tuple[str, str]] = []
 
+    skipped = {s.strip() for s in skip.split(",") if s.strip()}
+
     def step(name: str, fn: Callable[[], None]) -> None:
+        if any(token in name for token in skipped):
+            console.print(f"[dim]skipping {name}[/dim]")
+            outcomes.append((name, "skipped"))
+            return
         console.rule(f"[bold]{name}")
         try:
             fn()
@@ -1511,7 +1518,7 @@ def phase4(
     table.add_column("arm")
     table.add_column("outcome")
     for name, outcome in outcomes:
-        colour = "green" if outcome == "ok" else "red"
+        colour = {"ok": "green", "FAILED": "red"}.get(outcome, "dim")
         table.add_row(name, f"[{colour}]{outcome}[/{colour}]")
     console.print(table)
     console.print("\n[dim]then: uv run rvu compare --against supervised-unet[/dim]")
@@ -1522,46 +1529,63 @@ def sam2_probe(
     config: ConfigPath = Path("configs/phase4/01-sam2.yaml"),
     weights: Annotated[str, typer.Option("--weights")] = "sam2_b.pt",
 ) -> None:
-    """How many regions does SAM 2 actually propose, and does that depend on how it is asked?
+    """Find out how to make SAM 2 propose more than one region, and print the evidence.
 
-    The first preflight returned a single proposal for a whole fundus image,
-    which is not what segment-everything is supposed to do. An oracle bound over
-    one proposal measures nothing about the model -- it measures the call.
+    The preflight returned a single proposal for a whole fundus image, and the
+    obvious knobs -- point-grid density, crops -- were rejected outright by the
+    wrapper. An oracle bound over one proposal measures the call, not the model,
+    so nothing built on this arm is reportable until the count moves.
 
-    So before any of it is reported, the proposal count is swept over the two
-    settings that control it: the density of the point grid, and whether SAM 2
-    is also run on image crops. If the count stays at one, the arm is being
-    invoked wrongly and nothing built on it is worth running overnight.
+    This prints raw facts rather than a verdict: the library version, the
+    signature of the generator that is supposed to be running, and what each way
+    of asking actually returns, including the full error when it does not work.
     """
+    import inspect
+    import traceback
+
     from rvu.external.sam2 import evaluate_image
 
     cfg = load_config(config)
     images, splits = _phase4_splits(cfg)
     item = images[splits["test"][0]]
 
-    table = Table(title=f"SAM 2 proposals on {item.image_id}")
-    for column in ("point grid", "crop layers", "proposals returned", "in FOV", "oracle Dice"):
-        table.add_column(column, justify="right")
+    try:
+        import ultralytics
+        from ultralytics.models.sam.predict import Predictor
 
-    for stride, layers in ((32, 0), (64, 0), (32, 1)):
+        console.print(f"ultralytics [bold]{ultralytics.__version__}[/bold]")
+        console.print(f"Predictor.generate{inspect.signature(Predictor.generate)}")
+    except Exception:
+        console.print("[red]could not introspect the ultralytics SAM predictor[/red]")
+        console.print(traceback.format_exc())
+
+    attempts: list[tuple[str, dict[str, object]]] = [
+        ("defaults", {}),
+        ("points_stride=64", {"points_stride": 64}),
+        ("crop_n_layers=1", {"crop_n_layers": 1}),
+        ("conf=0.01", {"conf": 0.01}),
+        ("conf=0.01, iou=0.5", {"conf": 0.01, "iou": 0.5}),
+        ("max_det=1000", {"max_det": 1000}),
+    ]
+
+    table = Table(title=f"SAM 2 on {item.image_id}")
+    for column in ("call", "returned", "in FOV", "oracle Dice", "error"):
+        table.add_column(column, justify="left" if column in ("call", "error") else "right")
+
+    for label, kwargs in attempts:
         try:
             result, _ = evaluate_image(
-                item, weights=weights, imgsz=cfg.eval.tile * 2,
-                points_stride=stride, crop_n_layers=layers,
+                item, weights=weights, imgsz=cfg.eval.tile * 2, generate_args=kwargs
             )
         except Exception as error:  # a probe reports, it never raises
-            table.add_row(
-                f"{stride}x{stride}", str(layers),
-                f"[red]{type(error).__name__}[/red]", "-", "-",
-            )
+            table.add_row(label, "-", "-", "-", f"[red]{type(error).__name__}: {error}[/red]"[:120])
             continue
         table.add_row(
-            f"{stride}x{stride}", str(layers), str(result.n_raw),
-            str(result.n_proposals), f"{result.oracle_union:.4f}",
+            label, str(result.n_raw), str(result.n_proposals),
+            f"{result.oracle_union:.4f}", "",
         )
     console.print(table)
     console.print(
-        "\n[dim]A proposal count in the dozens or hundreds means segment-everything ran. "
-        "A count of one means it did not, and the SAM 2 arm should not be reported "
-        "until that is fixed.[/dim]"
+        "\n[dim]Dozens or hundreds of proposals means segment-everything ran. A count "
+        "of one means it did not, and the SAM 2 arm stays unreported until it does.[/dim]"
     )

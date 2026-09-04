@@ -64,8 +64,7 @@ def propose(
     weights: str,
     imgsz: int,
     shape: tuple[int, int],
-    points_stride: int = 32,
-    crop_n_layers: int = 0,
+    generate_args: dict[str, object] | None = None,
 ) -> list[BoolArray]:
     """Every region SAM 2 proposes for this image, at the image's own resolution.
 
@@ -91,8 +90,7 @@ def propose(
         np.ascontiguousarray(image[..., ::-1]),
         imgsz=imgsz,
         verbose=False,
-        points_stride=points_stride,
-        crop_n_layers=crop_n_layers,
+        **(generate_args or {}),
     )
     masks = results[0].masks
     if masks is None:
@@ -136,8 +134,7 @@ def evaluate_image(
     *,
     weights: str,
     imgsz: int,
-    points_stride: int = 32,
-    crop_n_layers: int = 0,
+    generate_args: dict[str, object] | None = None,
 ) -> tuple[ZeroShotResult, FloatArray]:
     """Score one image, and return the oracle mask at full resolution."""
     full_fov = load_mask(item)
@@ -149,8 +146,7 @@ def evaluate_image(
         weights=weights,
         imgsz=imgsz,
         shape=shape,
-        points_stride=points_stride,
-        crop_n_layers=crop_n_layers,
+        generate_args=generate_args,
     )
     proposals = [p for p in (m & full_fov for m in raw) if p.any()]
 
