@@ -181,11 +181,36 @@ gap** between 12 and 27 labeled images.
 Two corrections to how it was reported, though. The improvement is +0.6 Dice
 points, not the +4 the thesis implies. And **filtering the pseudo-labels removes
 the benefit** — the arm that trains on every pixel beats the arm that keeps only
-the confident 90%, and the effect is monotone across filter strengths. The
-uncertain pixels are the thin vessels, which is exactly the signal the student
-has nothing else to learn from; discarding them leaves only the parts it already
-gets right. The 2024 pipeline filtered heavily, by vessel density against a
-hand-picked reference set.
+the confident 90%, and the effect is monotone across filter strengths. The 2024
+pipeline filtered heavily, by vessel density against a hand-picked reference set.
+
+That last result is counter-intuitive enough to deserve a mechanism rather than a
+story, so `rvu filter-diagnosis` measures what the filter actually discards, on
+the fifteen images the teacher labels:
+
+| pixels kept | of kept pixels, vessel | of discarded, vessel | vessel kept | centreline kept |
+|---|---|---|---|---|
+| 90% | 5.1% | 43.3% | **51.3%** | 55.7% |
+| 70% | 1.2% | 27.0% | **9.0%** | 12.9% |
+| 50% | 0.8% | 17.0% | **4.1%** | 6.3% |
+
+Vessel is ~9% of the pixels inside the FOV, so a filter that discards a tenth of
+the image and takes 43% vessel with it is running at roughly five times chance.
+Read along the "vessel kept" column instead: **keeping the 70% most confident
+pixels keeps 9% of the vessel.** What is left is pseudo-labels that are nearly
+pure background, and a student trained on them is being taught the majority class
+it already predicts correctly. The filter is not cleaning the labels, it is
+deleting the class.
+
+This is close to what U2PL (CVPR 2022) and CSL (ICCV 2025) report — discarding
+low-confidence predictions costs more than the noise it removes — but their
+stated mechanism is that the uncertain pixels are the boundaries and the thin
+branches specifically. On this data that is not quite what happens: the vessel
+*centreline* survives slightly better than vessel overall at every threshold
+(55.7% vs 51.3%, 12.9% vs 9.0%, 6.3% vs 4.1%), so the filter is not selectively
+shaving edges. It removes vessel more or less wholesale. The blunter reading fits
+better: on a task with one easy class and one hard one, confidence ranks pixels
+by *class*, and filtering by confidence approximates filtering out the foreground.
 
 A secondary effect worth more than it looks: unlabeled data **halved the seed
 variance**, from 0.0041 to 0.0019. Even where the mean gain is modest, a model
@@ -340,6 +365,8 @@ uv run rvu queue   configs/queue/                   # every arm, unattended
 uv run rvu compare --against supervised-unet        # paired comparison
 uv run rvu seeds                                    # across seed replicates
 uv run rvu uncertainty runs/<run>/ --member runs/<other>/
+uv run rvu diagnose                                 # can the measurement bear the claims
+uv run rvu filter-diagnosis teacher12-seed-1        # what the confidence filter discards
 ```
 
 Data: **HRF** (45 fundus images, 15 healthy / 15 diabetic retinopathy / 15
