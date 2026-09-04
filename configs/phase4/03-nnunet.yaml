@@ -1,0 +1,24 @@
+# nnU-Net 2D on the same 27 training images, scored by our metric code.
+#
+# The one arm in this project that can change a conclusion rather than add a
+# row: if the self-configuring standard lands far above our U-Nets, then "every
+# difference here is below the annotation noise floor" was a statement about two
+# undertrained models rather than about the task.
+name: nnunet-2d
+seed: 0
+
+data:
+  root: ~/data/hrf
+  dataset: hrf
+  test_fraction: 0.3
+  val_fraction: 0.2
+  split_seed: 0
+
+model:
+  architecture: nnunet-2d
+
+eval:
+  tile: 512
+  overlap: 0.25
+  threshold: 0.5
+  tune_threshold: true

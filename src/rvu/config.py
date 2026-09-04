@@ -44,7 +44,18 @@ class DataConfig(StrictModel):
 
 
 class ModelConfig(StrictModel):
-    architecture: Literal["unet", "unet-resnet34"] = "unet"
+    architecture: Literal[
+        "unet",
+        "unet-resnet34",
+        # Phase 4. `medsam-lora` trains through the ordinary loop like any other
+        # architecture. The other two do not train here at all -- nnU-Net runs
+        # its own pipeline and SAM 2 runs zero-shot -- and exist as names only
+        # so their results carry a manifest identical in shape to every other
+        # arm's, and land in `rvu compare` and `rvu group-gap` unchanged.
+        "medsam-lora",
+        "nnunet-2d",
+        "sam2-zeroshot",
+    ] = "unet"
     base_channels: int = Field(32, ge=1)
     depth: int = Field(4, ge=1)
     dropout: float = Field(
@@ -54,6 +65,16 @@ class ModelConfig(StrictModel):
     pretrained: bool = Field(
         True, description="Only meaningful for unet-resnet34: load ImageNet encoder weights. "
         "Setting it false isolates 'ImageNet weights' from 'ResNet34 architecture'"
+    )
+    checkpoint: str = Field(
+        "wanglab/medsam-vit-base",
+        description="Only meaningful for medsam-lora: the weights the LoRA adapters "
+        "sit on top of. Named here rather than hard-coded so a run manifest records "
+        "which foundation model was actually fine-tuned",
+    )
+    lora_rank: int = Field(
+        4, ge=1, description="Only meaningful for medsam-lora. Rank 4 on the attention "
+        "projections is ~1% of ViT-B's parameters, which is what makes it fit in 8 GB"
     )
 
 

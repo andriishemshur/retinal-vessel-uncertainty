@@ -1,0 +1,40 @@
+# MedSAM with LoRA adapters: the fair version of the SAM question, where the
+# foundation model is actually given this task's training data.
+#
+# batch_size 1 with grad_accum_steps 4 keeps the effective batch at 4, matching
+# every other arm, while fitting a ViT-B at 1024x1024 into 8 GB. 50 epochs
+# rather than 100 because each step costs several times a U-Net step; this is
+# recorded as a disadvantage rather than presented as a matched budget.
+name: medsam-lora
+seed: 0
+
+data:
+  root: ~/data/hrf
+  dataset: hrf
+  test_fraction: 0.3
+  val_fraction: 0.2
+  split_seed: 0
+
+model:
+  architecture: medsam-lora
+  checkpoint: wanglab/medsam-vit-base
+  lora_rank: 4
+
+train:
+  patch_size: 512
+  batch_size: 1
+  grad_accum_steps: 4
+  epochs: 50
+  lr: 0.0001
+  weight_decay: 0.0001
+  patches_per_image: 10
+  num_workers: 2
+  dice_weight: 0.5
+  amp: true
+  val_every: 10
+
+eval:
+  tile: 512
+  overlap: 0.25
+  threshold: 0.5
+  tune_threshold: true

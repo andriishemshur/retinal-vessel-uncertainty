@@ -376,6 +376,8 @@ uv run rvu queue   configs/queue/                   # every arm, unattended
 uv run rvu compare --against supervised-unet        # paired comparison
 uv run rvu seeds                                    # across seed replicates
 uv run rvu uncertainty runs/<run>/ --member runs/<other>/
+uv run rvu phase4 --smoke                            # can the Phase 4 arms start at all
+uv run rvu phase4                                   # nnU-Net, SAM 2, MedSAM, unattended
 uv run rvu group-gap supervised-unet                 # the clinical gap, with an interval
 uv run rvu diagnose                                 # can the measurement bear the claims
 uv run rvu filter-diagnosis teacher12-seed-1        # what the confidence filter discards
@@ -396,6 +398,6 @@ LoRA with gradient accumulation to fit.
 | 1 | Repository, splits, metrics, manifests | done |
 | 2 | Supervised arms, seed replicates, per-group analysis | done |
 | 3 | Semi-supervised, with the control arm that never existed | done |
-| 4 | Foundation models: SAM 2, MedSAM | pending |
+| 4 | nnU-Net baseline, SAM 2 zero-shot, MedSAM LoRA | running |
 | 5 | Calibration, conformal, referral | core done |
 | 6 | Model card, demo, packaging | in progress |

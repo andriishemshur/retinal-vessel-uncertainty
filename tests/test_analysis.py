@@ -80,3 +80,29 @@ def test_group_gap_refuses_to_average_runs_scored_on_different_images():
     other = [dict(row, image_id=row["image_id"] + "x") for row in good]
     with pytest.raises(ValueError, match="test set"):
         group_gap([good, other], reference="healthy")
+
+
+def test_oracle_subset_stops_before_a_proposal_that_would_lower_dice():
+    import numpy as np
+
+    from rvu.external.sam2 import oracle_subset
+
+    truth = np.zeros((20, 20), bool)
+    truth[5:15, 5:15] = True
+    good = truth.copy()
+    junk = np.zeros((20, 20), bool)
+    junk[0:3, 0:20] = True          # pure false positive
+
+    chosen = oracle_subset([junk, good], truth)
+    assert chosen.sum() == truth.sum()
+    assert not (chosen & junk).any()
+
+
+def test_oracle_subset_is_empty_when_nothing_was_proposed():
+    import numpy as np
+
+    from rvu.external.sam2 import oracle_subset
+
+    truth = np.zeros((8, 8), bool)
+    truth[2:6, 2:6] = True
+    assert not oracle_subset([], truth).any()

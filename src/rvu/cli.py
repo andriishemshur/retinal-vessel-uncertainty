@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -1188,3 +1189,329 @@ def group_gap_command(
         "interval asks how precisely the size of the gap is known. They can disagree, "
         "and if they do, both go in the report.[/dim]"
     )
+
+
+def _phase4_splits(
+    cfg: ExperimentConfig,
+) -> tuple[dict[str, HRFImage], dict[str, list[str]]]:
+    """The split every Phase 4 arm is held to, as plain id lists."""
+    images, split, test_ids = _partition(cfg)
+    return images, {
+        "train_labeled": list(split.train_labeled),
+        "train_unlabeled": list(split.train_unlabeled),
+        "val": list(split.val),
+        "test": list(test_ids),
+    }
+
+
+@app.command("nnunet-export")
+def nnunet_export(
+    config: ConfigPath,
+    work: Annotated[Path, typer.Option("--work")] = Path("~/nnunet"),
+    trainer: Annotated[str, typer.Option("--trainer")] = "nnUNetTrainer_250epochs",
+    fold: Annotated[int, typer.Option("--fold")] = 0,
+) -> None:
+    """Write the HRF dataset in nnU-Net's raw format, on this project's splits.
+
+    nnU-Net gets exactly the 27 images our supervised arms train on. The 6
+    validation and 12 test images go into imagesTs so it predicts them, and it
+    is never given their labels -- the exporter refuses if the two sets overlap
+    rather than trusting the caller.
+    """
+    from rvu.external import nnunet
+
+    cfg = load_config(config)
+    images, splits = _phase4_splits(cfg)
+    work_root = work.expanduser()
+
+    predict_ids = splits["val"] + splits["test"]
+    root = nnunet.export(
+        images,
+        train_ids=splits["train_labeled"],
+        predict_ids=predict_ids,
+        raw_root=work_root / "raw",
+    )
+
+    script = work_root / "run_nnunet.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("\n".join(["#!/usr/bin/env bash", *nnunet.commands(
+        work_root, trainer=trainer, fold=fold
+    )]) + "\n")
+    script.chmod(0o755)
+
+    console.print(
+        f"[green]{len(splits['train_labeled'])} training and {len(predict_ids)} "
+        f"held-out images written to {root}[/green]\n"
+        f"run: [bold]{script}[/bold]"
+    )
+
+
+@app.command("nnunet-score")
+def nnunet_score(
+    config: ConfigPath,
+    work: Annotated[Path, typer.Option("--work")] = Path("~/nnunet"),
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
+) -> None:
+    """Score nnU-Net's predictions with this project's metric code.
+
+    The threshold is swept on our 6 validation images and applied to the 12 test
+    images, exactly as for every arm we trained ourselves. nnU-Net's own
+    argmax output is ignored in favour of its probabilities, so both sides of the
+    comparison are making the same kind of decision.
+    """
+    from rvu.external import nnunet
+    from rvu.external.scoring import record_external_run
+
+    cfg = load_config(config)
+    images, splits = _phase4_splits(cfg)
+    predictions_dir = work.expanduser() / "predictions"
+
+    val_probs = nnunet.read_probabilities(predictions_dir, splits["val"])
+    test_probs = nnunet.read_probabilities(predictions_dir, splits["test"])
+
+    run_dir, threshold = record_external_run(
+        cfg,
+        test_items=[images[i] for i in splits["test"]],
+        test_probs=test_probs,
+        val_items=[images[i] for i in splits["val"]],
+        val_probs=val_probs,
+        splits=splits,
+        runs_dir=runs_dir,
+        extra={"predictions_dir": str(predictions_dir)},
+    )
+    import json
+
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    console.print(f"[green]{cfg.name} -> {run_dir}[/green] (threshold {threshold:.2f})")
+    console.print(manifest["metrics"]["test"]["summary"])
+
+
+@app.command("sam2")
+def sam2_zeroshot(
+    config: ConfigPath,
+    weights: Annotated[str, typer.Option("--weights")] = "sam2_b.pt",
+    imgsz: Annotated[int, typer.Option("--imgsz")] = 1024,
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
+) -> None:
+    """Ask a promptable foundation model for vessels, and bound the answer.
+
+    Reports three numbers per image: the best single region SAM 2 proposes, the
+    best subset of its proposals chosen with the ground truth in hand, and what
+    the ground truth itself scores after the same downsample-and-upsample round
+    trip. The second is an upper bound no prompt can beat; the third says how
+    much of the shortfall is only resolution.
+    """
+    import numpy as np
+
+    from rvu.external.sam2 import evaluate_image
+    from rvu.external.scoring import record_external_run
+
+    cfg = load_config(config)
+    images, splits = _phase4_splits(cfg)
+
+    results = []
+    probs: dict[str, np.ndarray] = {}
+    for image_id in splits["test"]:
+        console.print(f"[dim]SAM 2: {image_id}[/dim]")
+        result, mask = evaluate_image(images[image_id], weights=weights, imgsz=imgsz)
+        results.append(result)
+        probs[image_id] = mask
+
+    table = Table(title=f"SAM 2 zero-shot — {len(results)} test images")
+    for column in ("image", "proposals", "best single", "oracle subset", "resolution ceiling"):
+        table.add_column(column, justify="left" if column == "image" else "right")
+    for result in results:
+        table.add_row(
+            result.image_id,
+            str(result.n_proposals),
+            f"{result.best_single:.4f}",
+            f"{result.oracle_union:.4f}",
+            f"{result.resolution_ceiling:.4f}",
+        )
+    table.add_row(
+        "[bold]mean",
+        f"{np.mean([r.n_proposals for r in results]):.0f}",
+        f"{np.mean([r.best_single for r in results]):.4f}",
+        f"{np.mean([r.oracle_union for r in results]):.4f}",
+        f"{np.mean([r.resolution_ceiling for r in results]):.4f}",
+    )
+    console.print(table)
+
+    run_dir, _ = record_external_run(
+        cfg,
+        test_items=[images[i] for i in splits["test"]],
+        test_probs=probs,
+        splits=splits,
+        runs_dir=runs_dir,
+        extra={
+            "weights": weights,
+            "imgsz": imgsz,
+            "zero_shot": [vars(r) for r in results],
+        },
+    )
+    console.print(f"[green]{cfg.name} -> {run_dir}[/green]")
+    console.print(
+        "\n[dim]The scored arm is the ORACLE mask, not something SAM 2 could produce "
+        "unprompted. It is an upper bound being reported as if it were a result, "
+        "deliberately: if even the bound is low, no prompt would have helped.[/dim]"
+    )
+
+
+def _preflight(config_dir: Path, work: Path, device: str) -> list[tuple[str, str, str]]:
+    """Prove each Phase 4 arm can start, before a night is spent finding out it cannot.
+
+    Three of these arms depend on packages, downloaded weights and VRAM that
+    nothing else in this project needs. A missing one costs nothing at 22:00 and
+    costs the whole night at 03:00, so each check does the smallest thing that
+    would actually fail: import the package, build the model, run one forward and
+    backward pass at the real tile size, ask SAM 2 for proposals on one image.
+    """
+    import importlib.util
+    import shutil
+    import traceback
+
+    checks: list[tuple[str, str, str]] = []
+
+    def record(name: str, fn: Callable[[], str]) -> None:
+        try:
+            checks.append((name, "ok", fn()))
+        except Exception as error:  # a preflight reports, it never raises
+            detail = traceback.format_exc().strip().splitlines()[-1]
+            checks.append((name, "FAILED", f"{type(error).__name__}: {detail[:90]}"))
+
+    def sam_packages() -> str:
+        missing = [
+            m for m in ("transformers", "peft", "ultralytics")
+            if importlib.util.find_spec(m) is None
+        ]
+        if missing:
+            raise RuntimeError(f"missing {missing} — run: uv sync --extra torch --extra sam")
+        return "transformers, peft, ultralytics importable"
+
+    def nnunet_binary() -> str:
+        for binary in ("nnUNetv2_plan_and_preprocess", "nnUNetv2_train", "nnUNetv2_predict"):
+            if shutil.which(binary) is None:
+                raise RuntimeError(f"{binary} not on PATH — run: uv sync --extra nnunet")
+        return "nnUNetv2 commands on PATH"
+
+    def medsam_step() -> str:
+        import torch
+
+        from rvu.losses import MaskedDiceBCELoss
+        from rvu.models.factory import build_model
+
+        cfg = load_config(config_dir / "02-medsam-lora.yaml")
+        model = build_model(cfg.model).to(device)
+        model.train()
+        size = cfg.train.patch_size
+        x = torch.randn(1, 3, size, size, device=device)
+        y = torch.zeros(1, 1, size, size, device=device)
+        mask = torch.ones_like(y)
+        loss = MaskedDiceBCELoss(dice_weight=cfg.train.dice_weight)(model(x), y, mask)
+        loss.backward()
+        trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        peak = torch.cuda.max_memory_allocated() / 2**30 if device.startswith("cuda") else 0.0
+        del model, x, y, mask, loss
+        if device.startswith("cuda"):
+            torch.cuda.empty_cache()
+        return f"one step at {size}px, {trainable / 1e6:.1f} M trainable, peak {peak:.1f} GiB"
+
+    def sam2_one_image() -> str:
+        from rvu.external.sam2 import evaluate_image
+
+        cfg = load_config(config_dir / "01-sam2.yaml")
+        images, splits = _phase4_splits(cfg)
+        result, _ = evaluate_image(images[splits["test"][0]], weights="sam2_b.pt", imgsz=1024)
+        return f"{result.n_proposals} proposals on {result.image_id}"
+
+    def export_ok() -> str:
+        nnunet_export(config=config_dir / "03-nnunet.yaml", work=work)
+        return f"raw dataset written under {work.expanduser()}"
+
+    record("packages: sam", sam_packages)
+    record("packages: nnunet", nnunet_binary)
+    record("medsam: one training step", medsam_step)
+    record("sam2: one image", sam2_one_image)
+    record("nnunet: export", export_ok)
+    return checks
+
+
+@app.command()
+def phase4(
+    config_dir: Annotated[Path, typer.Option("--configs")] = Path("configs/phase4"),
+    work: Annotated[Path, typer.Option("--work")] = Path("~/nnunet"),
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
+    device: Annotated[str, typer.Option("--device")] = "cuda",
+    trainer: Annotated[str, typer.Option("--trainer")] = "nnUNetTrainer_250epochs",
+    fold: Annotated[int, typer.Option("--fold")] = 0,
+    smoke: Annotated[bool, typer.Option("--smoke")] = False,
+) -> None:
+    """Every Phase 4 arm in one command, cheapest first, continuing past failures.
+
+    Ordered by cost rather than by interest: SAM 2 finishes in minutes, MedSAM in
+    a couple of hours, nnU-Net takes whatever is left. If the last one does not
+    finish overnight, nothing earlier is lost -- and each arm writes its own run
+    directory the moment it finishes, so a crash at 4 a.m. still leaves results.
+
+    Run `--smoke` first. It takes a few minutes and fails now rather than at 3
+    a.m. on a missing package, a checkpoint that will not download, or a ViT that
+    does not fit in 8 GB.
+    """
+    import subprocess
+    import traceback
+
+    if smoke:
+        console.rule("[bold]preflight")
+        checks = _preflight(config_dir, work, device)
+        table = Table()
+        for column in ("check", "", "detail"):
+            table.add_column(column)
+        for name, status, detail in checks:
+            colour = "green" if status == "ok" else "red"
+            table.add_row(name, f"[{colour}]{status}[/{colour}]", detail)
+        console.print(table)
+        failed = [name for name, status, _ in checks if status != "ok"]
+        if failed:
+            console.print(f"\n[red]not ready: {', '.join(failed)}[/red]")
+            raise typer.Exit(code=1)
+        console.print(
+            "\n[green]all three arms can start — now run `rvu phase4`[/green]"
+        )
+        return
+
+    work_root = work.expanduser()
+    outcomes: list[tuple[str, str]] = []
+
+    def step(name: str, fn: Callable[[], None]) -> None:
+        console.rule(f"[bold]{name}")
+        try:
+            fn()
+            outcomes.append((name, "ok"))
+        except Exception:
+            console.print(f"[red]{name} failed[/red]")
+            console.print(traceback.format_exc())
+            outcomes.append((name, "FAILED"))
+
+    step("sam2 zero-shot", lambda: sam2_zeroshot(
+        config=config_dir / "01-sam2.yaml", runs_dir=runs_dir
+    ))
+    step("medsam lora", lambda: train(
+        config=config_dir / "02-medsam-lora.yaml", runs_dir=runs_dir, device=device
+    ))
+
+    def run_nnunet() -> None:
+        nnunet_export(config=config_dir / "03-nnunet.yaml", work=work, trainer=trainer, fold=fold)
+        subprocess.run(["bash", str(work_root / "run_nnunet.sh")], check=True)
+        nnunet_score(config=config_dir / "03-nnunet.yaml", work=work, runs_dir=runs_dir)
+
+    step("nnunet 2d", run_nnunet)
+
+    console.rule("[bold]phase 4 finished")
+    table = Table()
+    table.add_column("arm")
+    table.add_column("outcome")
+    for name, outcome in outcomes:
+        colour = "green" if outcome == "ok" else "red"
+        table.add_row(name, f"[{colour}]{outcome}[/{colour}]")
+    console.print(table)
+    console.print("\n[dim]then: uv run rvu compare --against supervised-unet[/dim]")

@@ -1,0 +1,21 @@
+# SAM 2, zero-shot. Nothing is trained; the arm exists to put a number on
+# "can a promptable foundation model do this out of the box", with an oracle
+# bound so the answer does not depend on prompt engineering.
+name: sam2-zeroshot
+seed: 0
+
+data:
+  root: ~/data/hrf
+  dataset: hrf
+  test_fraction: 0.3
+  val_fraction: 0.2
+  split_seed: 0
+
+model:
+  architecture: sam2-zeroshot
+
+eval:
+  tile: 512
+  overlap: 0.25
+  threshold: 0.5
+  tune_threshold: false

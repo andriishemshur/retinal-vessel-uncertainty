@@ -56,6 +56,17 @@ def build_model(config: ModelConfig) -> nn.Module:
             )
         return model
 
+    if config.architecture == "medsam-lora":
+        from rvu.models.medsam import MedSAMSegmenter
+
+        return MedSAMSegmenter(checkpoint=config.checkpoint, lora_rank=config.lora_rank)
+
+    if config.architecture in ("nnunet-2d", "sam2-zeroshot"):
+        raise ValueError(
+            f"{config.architecture} is not trained through this loop -- "
+            "use `rvu nnunet-export` / `rvu nnunet-score` or `rvu sam2`"
+        )
+
     raise ValueError(f"unknown architecture {config.architecture!r}")
 
 
