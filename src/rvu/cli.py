@@ -1515,3 +1515,53 @@ def phase4(
         table.add_row(name, f"[{colour}]{outcome}[/{colour}]")
     console.print(table)
     console.print("\n[dim]then: uv run rvu compare --against supervised-unet[/dim]")
+
+
+@app.command("sam2-probe")
+def sam2_probe(
+    config: ConfigPath = Path("configs/phase4/01-sam2.yaml"),
+    weights: Annotated[str, typer.Option("--weights")] = "sam2_b.pt",
+) -> None:
+    """How many regions does SAM 2 actually propose, and does that depend on how it is asked?
+
+    The first preflight returned a single proposal for a whole fundus image,
+    which is not what segment-everything is supposed to do. An oracle bound over
+    one proposal measures nothing about the model -- it measures the call.
+
+    So before any of it is reported, the proposal count is swept over the two
+    settings that control it: the density of the point grid, and whether SAM 2
+    is also run on image crops. If the count stays at one, the arm is being
+    invoked wrongly and nothing built on it is worth running overnight.
+    """
+    from rvu.external.sam2 import evaluate_image
+
+    cfg = load_config(config)
+    images, splits = _phase4_splits(cfg)
+    item = images[splits["test"][0]]
+
+    table = Table(title=f"SAM 2 proposals on {item.image_id}")
+    for column in ("point grid", "crop layers", "proposals returned", "in FOV", "oracle Dice"):
+        table.add_column(column, justify="right")
+
+    for stride, layers in ((32, 0), (64, 0), (32, 1)):
+        try:
+            result, _ = evaluate_image(
+                item, weights=weights, imgsz=cfg.eval.tile * 2,
+                points_stride=stride, crop_n_layers=layers,
+            )
+        except Exception as error:  # a probe reports, it never raises
+            table.add_row(
+                f"{stride}x{stride}", str(layers),
+                f"[red]{type(error).__name__}[/red]", "-", "-",
+            )
+            continue
+        table.add_row(
+            f"{stride}x{stride}", str(layers), str(result.n_raw),
+            str(result.n_proposals), f"{result.oracle_union:.4f}",
+        )
+    console.print(table)
+    console.print(
+        "\n[dim]A proposal count in the dozens or hundreds means segment-everything ran. "
+        "A count of one means it did not, and the SAM 2 arm should not be reported "
+        "until that is fixed.[/dim]"
+    )

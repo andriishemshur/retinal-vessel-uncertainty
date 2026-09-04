@@ -45,7 +45,8 @@ FloatArray = npt.NDArray[np.float32]
 @dataclass
 class ZeroShotResult:
     image_id: str
-    n_proposals: int
+    n_raw: int                  # what SAM 2 returned, before anything was dropped
+    n_proposals: int            # what survived the field-of-view mask
     best_single: float          # the best one proposal on its own
     oracle_union: float         # the best subset, chosen with the answer in hand
     resolution_ceiling: float   # ground truth through the same round trip
@@ -58,7 +59,13 @@ def _resize_bool(array: BoolArray, shape: tuple[int, int]) -> BoolArray:
 
 
 def propose(
-    image: npt.NDArray[np.uint8], *, weights: str, imgsz: int, shape: tuple[int, int]
+    image: npt.NDArray[np.uint8],
+    *,
+    weights: str,
+    imgsz: int,
+    shape: tuple[int, int],
+    points_stride: int = 32,
+    crop_n_layers: int = 0,
 ) -> list[BoolArray]:
     """Every region SAM 2 proposes for this image, at the image's own resolution.
 
@@ -80,7 +87,13 @@ def propose(
         ) from error
 
     model = SAM(weights)
-    results = model(np.ascontiguousarray(image[..., ::-1]), imgsz=imgsz, verbose=False)
+    results = model(
+        np.ascontiguousarray(image[..., ::-1]),
+        imgsz=imgsz,
+        verbose=False,
+        points_stride=points_stride,
+        crop_n_layers=crop_n_layers,
+    )
     masks = results[0].masks
     if masks is None:
         return []
@@ -119,18 +132,27 @@ def oracle_subset(proposals: Sequence[BoolArray], truth: BoolArray) -> BoolArray
 
 
 def evaluate_image(
-    item: HRFImage, *, weights: str, imgsz: int
+    item: HRFImage,
+    *,
+    weights: str,
+    imgsz: int,
+    points_stride: int = 32,
+    crop_n_layers: int = 0,
 ) -> tuple[ZeroShotResult, FloatArray]:
     """Score one image, and return the oracle mask at full resolution."""
     full_fov = load_mask(item)
     full_truth = load_label(item) & full_fov
 
     shape = full_truth.shape
-    proposals = [
-        p & full_fov
-        for p in propose(load_rgb(item), weights=weights, imgsz=imgsz, shape=shape)
-    ]
-    proposals = [p for p in proposals if p.any()]
+    raw = propose(
+        load_rgb(item),
+        weights=weights,
+        imgsz=imgsz,
+        shape=shape,
+        points_stride=points_stride,
+        crop_n_layers=crop_n_layers,
+    )
+    proposals = [p for p in (m & full_fov for m in raw) if p.any()]
 
     union = oracle_subset(proposals, full_truth)
 
@@ -145,6 +167,7 @@ def evaluate_image(
 
     result = ZeroShotResult(
         image_id=item.image_id,
+        n_raw=len(raw),
         n_proposals=len(proposals),
         best_single=max((dice(p, full_truth) for p in proposals), default=0.0),
         oracle_union=dice(union, full_truth),
