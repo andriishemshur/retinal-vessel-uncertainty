@@ -145,7 +145,7 @@ def group_gap(
     per_seed_rows: Sequence[Sequence[dict[str, Any]]],
     *,
     metric: str = "dice",
-    reference: str = "healthy",
+    reference: str = "h",
     seed: int = 0,
 ) -> GroupGap:
     """Average each image over seeds, then compare the reference group to the rest.
@@ -175,8 +175,11 @@ def group_gap(
         {"image_id": k, "group": groups[k], metric: float(np.mean(v))}
         for k, v in sorted(scores.items())
     ]
-    if reference not in {row["group"] for row in averaged}:
-        raise ValueError(f"no images in group {reference!r}")
+    present = sorted({row["group"] for row in averaged})
+    if reference not in present:
+        raise ValueError(
+            f"no images in group {reference!r}; this test set has {present}"
+        )
 
     inside = np.array([r[metric] for r in averaged if r["group"] == reference])
     outside = np.array([r[metric] for r in averaged if r["group"] != reference])

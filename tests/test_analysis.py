@@ -56,7 +56,9 @@ def _rows(scores, offset=0.0):
 
 def test_group_gap_reports_a_separated_gap_with_an_interval_clear_of_zero():
     separated = [0.86, 0.85, 0.87, 0.84] + [0.78, 0.77, 0.79, 0.76] * 2
-    result = group_gap([_rows(separated), _rows(separated, 0.001)], metric="dice")
+    result = group_gap(
+        [_rows(separated), _rows(separated, 0.001)], metric="dice", reference="healthy"
+    )
 
     assert result.n_seeds == 2
     assert result.gap > 0.05
@@ -67,7 +69,7 @@ def test_group_gap_reports_a_separated_gap_with_an_interval_clear_of_zero():
 
 def test_group_gap_leaves_an_overlapping_gap_unresolved():
     overlapping = [0.82, 0.79, 0.85, 0.77] + [0.81, 0.78, 0.84, 0.80] * 2
-    result = group_gap([_rows(overlapping)], metric="dice")
+    result = group_gap([_rows(overlapping)], metric="dice", reference="healthy")
 
     assert not result.resolved
     assert result.gap_ci[0] < 0.0 < result.gap_ci[1]
@@ -77,4 +79,4 @@ def test_group_gap_refuses_to_average_runs_scored_on_different_images():
     good = _rows([0.8] * 12)
     other = [dict(row, image_id=row["image_id"] + "x") for row in good]
     with pytest.raises(ValueError, match="test set"):
-        group_gap([good, other])
+        group_gap([good, other], reference="healthy")

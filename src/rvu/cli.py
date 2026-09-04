@@ -1127,7 +1127,7 @@ if __name__ == "__main__":
 def group_gap_command(
     arm: Annotated[str, typer.Argument()],
     metric: Annotated[str, typer.Option("--metric")] = "dice",
-    reference: Annotated[str, typer.Option("--reference")] = "healthy",
+    reference: Annotated[str, typer.Option("--reference")] = "h",
     runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
 ) -> None:
     """Is the healthy-versus-pathological gap larger than this data can explain?
