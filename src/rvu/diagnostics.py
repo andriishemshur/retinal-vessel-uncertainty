@@ -201,3 +201,56 @@ def perturbed_truth(truth: BoolArray, fov: BoolArray, mode: str) -> BoolArray:
     if mode == "shrunk":
         return erosion(base, disk(1)) & mask
     raise ValueError(f"unknown perturbation {mode!r}")
+
+
+# --- 5. what does the confidence filter actually throw away? --------------
+
+
+@dataclass
+class FilterComposition:
+    """What a confidence filter keeps and what it discards, by structure."""
+
+    keep_fraction: float
+    vessel_share_kept: float        # of the kept pixels, how many are vessel
+    vessel_share_discarded: float   # of the discarded pixels, how many are vessel
+    skeleton_recall_kept: float     # share of the vessel CENTRELINE that survives
+    boundary_share_discarded: float # of discarded pixels, how many sit on a vessel edge
+
+
+def filter_composition(
+    prob: FloatArray, truth: BoolArray, fov: BoolArray, *, keep: float
+) -> FilterComposition:
+    """Diagnose a confidence filter by what it removes, not by what it scores.
+
+    The semi-supervised arms showed that filtering pseudo-labels by confidence
+    destroys their benefit. Three independent lines of work report the same
+    thing and name the mechanism: discarding uncertain pixels breaks spatial
+    continuity, because the uncertain pixels are the boundaries and the thin
+    branches -- which is the only structure a student has left to learn.
+
+    This turns that from a quoted explanation into a measured one. If the
+    discarded set is disproportionately vessel centreline and vessel edge, the
+    mechanism is demonstrated on this data rather than borrowed.
+    """
+    from skimage.morphology import skeletonize
+
+    from rvu.semisupervised.pseudo import confidence_quantile_mask
+
+    mask = np.asarray(fov, dtype=bool)
+    vessel = np.asarray(truth, dtype=bool) & mask
+    kept = confidence_quantile_mask(prob, mask, keep=keep)
+    discarded = mask & ~kept
+
+    skeleton = skeletonize(vessel)
+    edge = vessel & ~erosion(vessel, disk(1))
+
+    def share(subset: BoolArray, of: BoolArray) -> float:
+        return float((subset & of).sum() / of.sum()) if of.any() else 0.0
+
+    return FilterComposition(
+        keep_fraction=float(kept[mask].mean()),
+        vessel_share_kept=share(vessel, kept),
+        vessel_share_discarded=share(vessel, discarded),
+        skeleton_recall_kept=share(kept, skeleton),
+        boundary_share_discarded=share(edge, discarded),
+    )

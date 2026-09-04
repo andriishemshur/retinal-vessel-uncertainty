@@ -3,7 +3,12 @@
 import numpy as np
 import pytest
 
-from rvu.diagnostics import boundary_proximity, summarize, thin_vessel_share
+from rvu.diagnostics import (
+    boundary_proximity,
+    filter_composition,
+    summarize,
+    thin_vessel_share,
+)
 
 
 def test_boundary_proximity_peaks_at_the_edge_of_the_prediction():
@@ -59,3 +64,25 @@ def test_summarize_reports_spread():
     assert stats["min"] == 0.90
     assert stats["max"] == 0.94
     assert stats["sd"] > 0
+
+
+def test_filter_composition_reports_what_an_edge_seeking_filter_discards():
+    # A thick vessel through the middle. Confidence is certain in the interior
+    # and in the background, and ambiguous exactly at the two vessel edges --
+    # which is the shape a real network's confidence actually takes.
+    fov = np.ones((32, 32), bool)
+    truth = np.zeros((32, 32), bool)
+    truth[12:20, :] = True
+
+    prob = np.full((32, 32), 0.02)
+    prob[12:20, :] = 0.98
+    prob[[12, 19], :] = 0.55          # the two boundary rows are the doubtful ones
+
+    comp = filter_composition(prob, truth, fov, keep=0.9)
+
+    assert 0.85 <= comp.keep_fraction <= 0.95
+    # the 10% thrown away is overwhelmingly vessel boundary, not background
+    assert comp.boundary_share_discarded > 0.9
+    assert comp.vessel_share_discarded > comp.vessel_share_kept
+    # and the centreline, being certain, survives untouched
+    assert comp.skeleton_recall_kept == 1.0

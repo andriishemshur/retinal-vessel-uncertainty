@@ -885,6 +885,80 @@ def diagnose(
 
 
 @app.command()
+def filter_diagnosis(
+    run: Annotated[str, typer.Argument()],
+    keeps: Annotated[str, typer.Option("--keeps")] = "0.9,0.7,0.5",
+    device: Annotated[str, typer.Option("--device")] = "cuda",
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
+) -> None:
+    """What does a confidence filter on pseudo-labels actually discard?
+
+    Filtering pseudo-labels by confidence destroyed their benefit in this study,
+    and three independent lines of work report the same effect with a named
+    mechanism: uncertain pixels are the boundaries and the thin branches, so
+    discarding them removes the only structure a student has left to learn.
+
+    This measures that on this data instead of quoting it. If the discarded set
+    is disproportionately vessel centreline and vessel edge, the explanation is
+    demonstrated rather than borrowed.
+    """
+    import json
+
+    import torch
+
+    from rvu.config import ExperimentConfig
+    from rvu.diagnostics import filter_composition
+    from rvu.evaluation import predict_all
+    from rvu.models.factory import build_model
+    from rvu.seeding import seed_everything
+
+    run_dir = _resolve_run(runs_dir, run)
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    cfg = ExperimentConfig.model_validate(manifest["config"])
+    seed_everything(cfg.seed, deterministic=cfg.train.deterministic)
+    images, split, _ = _partition(cfg)
+
+    unlabeled = list(split.train_unlabeled)
+    if not unlabeled:
+        console.print("[red]this run has no unlabeled images[/red]")
+        raise typer.Exit(code=1)
+
+    state = torch.load(run_dir / "best.pt", map_location=device, weights_only=False)
+    model = build_model(ExperimentConfig.model_validate(state["config"]).model)
+    model.load_state_dict(state["model_state_dict"])
+    model.to(device).eval()
+
+    predictions = predict_all(
+        model, [images[i] for i in unlabeled], device=device,
+        tile=cfg.eval.tile, overlap=cfg.eval.overlap,
+    )
+
+    table = Table(title=f"what the confidence filter discards — teacher '{cfg.name}'")
+    for column in (
+        "keep", "vessel % of kept", "vessel % of discarded", "centreline kept",
+        "vessel edge discarded",
+    ):
+        table.add_column(column, justify="right" if column != "keep" else "left")
+
+    for keep in [float(k) for k in keeps.split(",")]:
+        rows = [
+            filter_composition(p.prob, p.truth, p.fov, keep=keep) for p in predictions
+        ]
+        table.add_row(
+            f"{keep:.0%}",
+            f"{np.mean([r.vessel_share_kept for r in rows]):.2%}",
+            f"{np.mean([r.vessel_share_discarded for r in rows]):.2%}",
+            f"{np.mean([r.skeleton_recall_kept for r in rows]):.1%}",
+            f"{np.mean([r.boundary_share_discarded for r in rows]):.2%}",
+        )
+    console.print(table)
+    console.print(
+        "\n[dim]If the discarded set is far richer in vessel than the kept set, the "
+        "filter is removing exactly the structure the student needed.[/dim]"
+    )
+
+
+@app.command()
 def robustness(
     arms: Annotated[list[str], typer.Argument()],
     device: Annotated[str, typer.Option("--device")] = "cuda",

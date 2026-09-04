@@ -230,6 +230,16 @@ slightly more than the outline of its own prediction already reveals. That
 margin is real and consistent, and it is a tenth of what the original
 formulation implied.
 
+**This construction is not new.** Köhler et al. (MIDL 2024, PMLR 250:841-856)
+already published uncertainty-guided referral for retinal vessel segmentation,
+on this task, reporting the same qualitative finding at the patch level. This
+work differs in two respects, neither of which is a claim of novelty in the
+method: it refers individual pixels rather than patches, and it adds the
+geometric baseline above. That second difference is the substantive one --
+without a comparator that consults no probabilities, a referral curve of this
+shape reads as evidence that the model knows where it errs, and on this data 90%
+of it is not.
+
 ## What makes these numbers trustworthy
 
 Each of these is a response to something the audit found.
