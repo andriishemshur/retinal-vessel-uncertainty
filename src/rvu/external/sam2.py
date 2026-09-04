@@ -57,8 +57,21 @@ def _resize_bool(array: BoolArray, shape: tuple[int, int]) -> BoolArray:
     return np.asarray(resized) >= 128
 
 
-def propose(image: npt.NDArray[np.uint8], *, weights: str, imgsz: int) -> list[BoolArray]:
-    """Every region SAM 2 proposes for this image, at the encoder's resolution."""
+def propose(
+    image: npt.NDArray[np.uint8], *, weights: str, imgsz: int, shape: tuple[int, int]
+) -> list[BoolArray]:
+    """Every region SAM 2 proposes for this image, at the image's own resolution.
+
+    Ultralytics returns masks already scaled back to the source image, but that
+    is a property of its postprocessing rather than a promise, so anything that
+    comes back at another size is resized here instead of being broadcast
+    against the ground truth and failing -- or worse, not failing.
+
+    The array is handed over in BGR channel order: ultralytics treats a numpy
+    source as an OpenCV image, and on fundus photographs, where almost all the
+    signal is in one channel, feeding RGB would not error, it would just quietly
+    be a different experiment.
+    """
     try:
         from ultralytics import SAM
     except ImportError as error:  # pragma: no cover - depends on an optional extra
@@ -67,11 +80,16 @@ def propose(image: npt.NDArray[np.uint8], *, weights: str, imgsz: int) -> list[B
         ) from error
 
     model = SAM(weights)
-    results = model(image, imgsz=imgsz, verbose=False)
+    results = model(np.ascontiguousarray(image[..., ::-1]), imgsz=imgsz, verbose=False)
     masks = results[0].masks
     if masks is None:
         return []
-    return [np.asarray(m, dtype=bool) for m in masks.data.cpu().numpy()]
+
+    out: list[BoolArray] = []
+    for raw in masks.data.cpu().numpy():
+        mask = np.asarray(raw, dtype=bool)
+        out.append(mask if mask.shape == shape else _resize_bool(mask, shape))
+    return out
 
 
 def oracle_subset(proposals: Sequence[BoolArray], truth: BoolArray) -> BoolArray:
@@ -107,29 +125,29 @@ def evaluate_image(
     full_fov = load_mask(item)
     full_truth = load_label(item) & full_fov
 
-    height, width = full_truth.shape
+    shape = full_truth.shape
+    proposals = [
+        p & full_fov
+        for p in propose(load_rgb(item), weights=weights, imgsz=imgsz, shape=shape)
+    ]
+    proposals = [p for p in proposals if p.any()]
+
+    union = oracle_subset(proposals, full_truth)
+
+    # The ceiling is measured on the ground truth, not on SAM 2's output: put the
+    # annotation through the same downsample-to-the-encoder-and-back trip and
+    # score it against itself. Whatever it loses, no model working at that
+    # resolution can keep.
+    height, width = shape
     scale = imgsz / max(height, width)
     small = (max(1, round(height * scale)), max(1, round(width * scale)))
-
-    small_truth = _resize_bool(full_truth, small)
-    proposals = [p & _resize_bool(full_fov, small) for p in propose(
-        load_rgb(item), weights=weights, imgsz=imgsz
-    )]
-    proposals = [p for p in proposals if p.shape == small_truth.shape and p.any()]
-
-    union_small = oracle_subset(proposals, small_truth)
-    union_full = _resize_bool(union_small, (height, width)) & full_fov
-
-    best_single = max(
-        (dice(p, small_truth) for p in proposals), default=0.0
-    )
-    ceiling = dice(_resize_bool(small_truth, (height, width)) & full_fov, full_truth)
+    round_tripped = _resize_bool(_resize_bool(full_truth, small), shape) & full_fov
 
     result = ZeroShotResult(
         image_id=item.image_id,
         n_proposals=len(proposals),
-        best_single=best_single,
-        oracle_union=dice(union_full, full_truth),
-        resolution_ceiling=ceiling,
+        best_single=max((dice(p, full_truth) for p in proposals), default=0.0),
+        oracle_union=dice(union, full_truth),
+        resolution_ceiling=dice(round_tripped, full_truth),
     )
-    return result, union_full.astype(np.float32)
+    return result, union.astype(np.float32)
