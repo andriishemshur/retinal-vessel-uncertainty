@@ -385,10 +385,15 @@ def uncertainty(
     console.print("  pixel-level referral — millions of decisions, so this one resolves:")
     for row in pix["curve"]:
         if row["review_fraction"] in (0.0, 0.01, 0.05, 0.10):
-            gain = row["dice_guided"] - row["dice_random"]
+            boundary = row.get("dice_boundary")
+            shown = f"   outline {boundary:.4f}" if boundary is not None else ""
+            margin = (
+                f"   margin {row['dice_guided'] - boundary:+.4f}"
+                if boundary is not None else ""
+            )
             console.print(
                 f"    review {row['review_fraction']:>5.1%}   guided {row['dice_guided']:.4f}"
-                f"   random {row['dice_random']:.4f}   gap {gain:+.4f}"
+                f"{shown}   random {row['dice_random']:.4f}{margin}"
             )
     for target in ("0.90", "0.95"):
         share = pix[f"review_for_dice_{target}"]
@@ -768,6 +773,83 @@ def seeds(
     console.print(
         "\n[dim]Accounts for training variation, which the paired bootstrap holds "
         "fixed at one draw.[/dim]"
+    )
+
+
+@app.command()
+def diagnose(
+    config: ConfigPath,
+    scope: Annotated[str, typer.Option("--scope")] = "test",
+) -> None:
+    """Checks that can invalidate this study's conclusions, and need no model.
+
+    Two questions the results cannot answer about themselves:
+
+    1. How much Dice does a one-pixel annotation ambiguity move? Every arm here
+       sits within one point of every other, and published inter-observer
+       agreement on retinal vessels is about 0.80. If a one-pixel perturbation
+       of the ground truth costs more than the gap between two arms, that gap
+       measures agreement with one annotator's hand.
+    2. Do the clinical groups differ in how much vessel they contain? Dice and
+       AUC-PR are both prevalence-dependent, so the second cannot corroborate
+       the first against a prevalence explanation -- which is what this project
+       claimed it did.
+    """
+    from rvu.diagnostics import annotation_noise, cl_dice_noise, summarize, vessel_prevalence
+
+    cfg = load_config(config)
+    images, split, test_ids = _partition(cfg)
+    chosen = {
+        "test": test_ids,
+        "train": split.train_labeled,
+        "all": tuple(sorted(images)),
+    }[scope]
+    items = [images[i] for i in chosen]
+    console.print(f"[bold]{scope}[/bold] — {len(items)} images\n")
+
+    noise = annotation_noise(items)
+    table = Table(title="annotation-noise floor — Dice(GT, one-pixel perturbation of GT)")
+    for column in ("perturbation", "mean", "sd", "min", "max"):
+        table.add_column(column, justify="left" if column == "perturbation" else "right")
+    for label, values in (
+        ("grown by 1px", [n.dilated for n in noise]),
+        ("shrunk by 1px", [n.eroded for n in noise]),
+        ("shifted 1px diagonally", [n.jittered for n in noise]),
+    ):
+        stats = summarize(values)
+        table.add_row(
+            label, f"{stats['mean']:.4f}", f"{stats['sd']:.4f}",
+            f"{stats['min']:.4f}", f"{stats['max']:.4f}",
+        )
+    cl_stats = summarize(cl_dice_noise(items))
+    table.add_row(
+        "shrunk by 1px (clDice)", f"{cl_stats['mean']:.4f}", f"{cl_stats['sd']:.4f}",
+        f"{cl_stats['min']:.4f}", f"{cl_stats['max']:.4f}",
+    )
+    console.print(table)
+    worst = 1.0 - min(summarize([n.dilated for n in noise])["mean"],
+                      summarize([n.eroded for n in noise])["mean"])
+    console.print(
+        f"  [bold]one pixel of annotation ambiguity is worth ~{worst:.4f} Dice[/bold] — "
+        "any arm-to-arm gap smaller than this is not interpretable\n"
+    )
+
+    prevalence = vessel_prevalence(items)
+    groups = sorted({p.group for p in prevalence})
+    table = Table(title="vessel prevalence by clinical group")
+    for column in ("group", "n", "vessel %", "sd", "skeleton %"):
+        table.add_column(column, justify="left" if column == "group" else "right")
+    for group in groups:
+        rows = [p for p in prevalence if p.group == group]
+        v = summarize([p.vessel_fraction for p in rows])
+        s = summarize([p.skeleton_fraction for p in rows])
+        table.add_row(
+            group, str(len(rows)), f"{v['mean']:.2%}", f"{v['sd']:.2%}", f"{s['mean']:.3%}"
+        )
+    console.print(table)
+    console.print(
+        "  [dim]If the healthy group carries more vessel than the pathological ones, "
+        "the 8-point Dice gap may be prevalence rather than difficulty.[/dim]"
     )
 
 

@@ -149,18 +149,22 @@ def pixel_referral_plot(
 ) -> Path:
     """Dice after a reviewer corrects the most uncertain share of each image.
 
-    Plotted against the random-review line, because this curve rises whatever
-    the uncertainty map contains -- correcting pixels at random improves Dice
-    too. Only the gap between the two curves is evidence that the uncertainty
-    estimate carries information.
+    Plotted against two baselines. Random review, because this curve rises
+    whatever the uncertainty map contains -- correcting pixels at random
+    improves Dice too. And review nearest the predicted outline, because
+    segmentation error concentrates at boundaries and that heuristic needs no
+    uncertainty estimate at all. Only a margin over the second is evidence that
+    the probability map carries information the prediction's shape does not.
     """
     fig, ax = plt.subplots(figsize=(6.5, 4.4))
     fig.patch.set_facecolor(SURFACE)
 
     x = np.array([row["review_fraction"] for row in curve]) * 100.0
-    for i, (key, name, colour) in enumerate(
-        (("dice_guided", "uncertainty-guided", SERIES[0]), ("dice_random", "random review", MUTED))
-    ):
+    series = [("dice_guided", "uncertainty-guided", SERIES[0])]
+    if any("dice_boundary" in row for row in curve):
+        series.append(("dice_boundary", "nearest the outline", SERIES[1]))
+    series.append(("dice_random", "random review", MUTED))
+    for i, (key, name, colour) in enumerate(series):
         y = np.array([row[key] for row in curve])
         ax.plot(x, y, color=colour, linewidth=2.0, dashes=DASHES[i % len(DASHES)], zorder=3)
         ax.plot(x, y, "o", color=colour, markersize=4.5, zorder=4)

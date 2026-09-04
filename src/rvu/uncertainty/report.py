@@ -26,6 +26,7 @@ from torch import nn
 
 from rvu.data.hrf import HRFImage, load_label, load_mask, load_rgb
 from rvu.data.preprocess import normalize
+from rvu.diagnostics import boundary_proximity
 from rvu.metrics.segmentation import dice
 from rvu.uncertainty.calibration import (
     apply_temperature,
@@ -174,6 +175,7 @@ def build_report(
     ambiguous: list[float] = []
     empty: list[float] = []
     guided_curves: list[list[float]] = []
+    boundary_curves: list[list[float]] = []
     chance_curves: list[list[float]] = []
     guided_points: list[float] = []
     report_progress("test images", 0, len(test_items))
@@ -202,9 +204,19 @@ def build_report(
 
         # Pixel-level referral: five million decisions per image instead of one,
         # which is what makes this comparison resolvable at all.
+        #
+        # Three curves, not two. Random review is the weakest possible
+        # comparator and beating it proves little: segmentation error
+        # concentrates at boundaries, so "review the pixels nearest the
+        # predicted outline" already does well without consulting the model's
+        # confidence at all. Only a margin over THAT shows the uncertainty map
+        # carries information the shape of the prediction does not.
+        geometry = boundary_proximity(binary, fov)
         guided = pixel_referral_curve(scaled, truth, fov, entropy, threshold=threshold)
+        boundary = pixel_referral_curve(scaled, truth, fov, geometry, threshold=threshold)
         chance = random_referral_baseline(scaled, truth, fov, threshold=threshold)
         guided_curves.append([point.dice for point in guided])
+        boundary_curves.append([point.dice for point in boundary])
         chance_curves.append([point.dice for point in chance])
         guided_points = [point.review_fraction for point in guided]
         report_progress("test images", done, len(test_items))
@@ -223,10 +235,18 @@ def build_report(
     ceiling = area_under_referral_curve(curves["oracle"])
     floor = float(np.mean(quality))
     guided_mean = np.mean(np.array(guided_curves), axis=0)
+    boundary_mean = np.mean(np.array(boundary_curves), axis=0)
     chance_mean = np.mean(np.array(chance_curves), axis=0)
     pixel_curve = [
-        {"review_fraction": f, "dice_guided": float(g), "dice_random": float(c)}
-        for f, g, c in zip(guided_points, guided_mean, chance_mean, strict=True)
+        {
+            "review_fraction": f,
+            "dice_guided": float(g),
+            "dice_boundary": float(b),
+            "dice_random": float(c),
+        }
+        for f, g, b, c in zip(
+            guided_points, guided_mean, boundary_mean, chance_mean, strict=True
+        )
     ]
     from rvu.uncertainty.pixel_referral import PixelReferralPoint
 

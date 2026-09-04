@@ -1,0 +1,179 @@
+"""Checks that can invalidate this project's own conclusions.
+
+Each one exists because a reviewer identified a way the results might mean
+nothing, and each is cheap enough that there is no excuse for not running it.
+
+None of them needs a trained model except by way of its predictions, and two
+need no model at all -- they ask whether the *measurement* can support the
+claims, independently of what was measured.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+import numpy.typing as npt
+from scipy import ndimage
+from skimage.morphology import binary_dilation, binary_erosion, disk
+
+from rvu.data.hrf import HRFImage, load_label, load_mask
+from rvu.metrics.segmentation import cl_dice, dice
+
+FloatArray = npt.NDArray[np.float64]
+BoolArray = npt.NDArray[np.bool_]
+
+
+# --- 1. how much Dice does a one-pixel annotation ambiguity move? ----------
+
+
+@dataclass
+class AnnotationNoise:
+    image_id: str
+    group: str
+    dilated: float      # Dice(GT, GT grown by one pixel)
+    eroded: float       # Dice(GT, GT shrunk by one pixel)
+    jittered: float     # Dice(GT, GT shifted one pixel diagonally)
+
+
+def annotation_noise(items: Sequence[HRFImage]) -> list[AnnotationNoise]:
+    """Dice between the ground truth and one-pixel perturbations of itself.
+
+    HRF ships a single annotator, so no inter-observer agreement can be
+    measured. This is the substitute: a lower bound on annotation ambiguity.
+
+    Why it matters. Published inter-observer Dice on retinal vessels is around
+    0.79-0.80 -- roughly where every arm in this study sits. If moving the
+    annotation by one pixel costs more Dice than the gap between two arms, then
+    that gap is measuring agreement with one annotator's hand, not segmentation
+    quality, and no amount of statistical machinery rescues it.
+    """
+    out: list[AnnotationNoise] = []
+    for item in items:
+        fov = load_mask(item)
+        truth = load_label(item) & fov
+        shifted = np.roll(np.roll(truth, 1, axis=0), 1, axis=1) & fov
+        out.append(
+            AnnotationNoise(
+                image_id=item.image_id,
+                group=item.group,
+                dilated=dice(binary_dilation(truth, disk(1)) & fov, truth),
+                eroded=dice(binary_erosion(truth, disk(1)) & fov, truth),
+                jittered=dice(shifted, truth),
+            )
+        )
+    return out
+
+
+# --- 2. is the group gap just a difference in how much vessel there is? ----
+
+
+@dataclass
+class Prevalence:
+    image_id: str
+    group: str
+    vessel_fraction: float     # share of in-FOV pixels annotated as vessel
+    skeleton_fraction: float   # share that is vessel centreline -- thin-vessel proxy
+
+
+def vessel_prevalence(items: Sequence[HRFImage]) -> list[Prevalence]:
+    """Share of in-FOV pixels annotated as vessel, per image.
+
+    Dice and AUC-PR are both prevalence-dependent -- AUC-PR's baseline *is* the
+    positive rate -- so the second cannot corroborate the first against a
+    prevalence-driven explanation. The README claimed it could. If the healthy
+    and pathological groups differ in vessel fraction, the 8-point gap between
+    them may be an artefact of that rather than evidence that disease is harder
+    to segment.
+
+    The skeleton fraction is reported alongside because a retina can hold the
+    same vessel area in fewer, thicker vessels; the ratio of the two says
+    something about how much of the annotation is thin structure.
+    """
+    from skimage.morphology import skeletonize
+
+    out: list[Prevalence] = []
+    for item in items:
+        fov = load_mask(item)
+        truth = load_label(item) & fov
+        denom = float(fov.sum())
+        out.append(
+            Prevalence(
+                image_id=item.image_id,
+                group=item.group,
+                vessel_fraction=float(truth.sum()) / denom,
+                skeleton_fraction=float(skeletonize(truth).sum()) / denom,
+            )
+        )
+    return out
+
+
+# --- 3. does an uncertainty map beat "look near the boundary"? -------------
+
+
+def boundary_proximity(binary: BoolArray, fov: BoolArray) -> FloatArray:
+    """A competing uncertainty map that uses no uncertainty at all.
+
+    Distance to the nearest edge of the predicted mask, inverted so that near
+    the boundary reads as uncertain. Pure geometry: it never sees the model's
+    probabilities, only where it drew its outline.
+
+    This is the baseline the referral experiment should have had from the start.
+    Segmentation error concentrates at boundaries, so a curve that beats
+    *random* pixel selection may be demonstrating nothing more than that. Only a
+    margin over this baseline shows the probability map carries information that
+    the shape of the prediction does not already give away.
+    """
+    mask = np.asarray(fov, dtype=bool)
+    inside = np.asarray(binary, dtype=bool)
+    # Distance to the nearest pixel of the other class, on both sides.
+    distance = np.where(
+        inside,
+        ndimage.distance_transform_edt(inside),
+        ndimage.distance_transform_edt(~inside),
+    )
+    out: FloatArray = np.where(mask, 1.0 / (1.0 + distance.astype(np.float64)), 0.0)
+    return out
+
+
+def thin_vessel_share(binary: BoolArray, truth: BoolArray, fov: BoolArray) -> float:
+    """Share of the retained pixels that are annotated vessel.
+
+    Used to diagnose what a confidence filter actually keeps. If filtering drops
+    the vessel share from ~9% toward ~3%, it is discarding the thin structures
+    that carry the only signal a student could learn -- which would explain,
+    mechanically, why filtering removed the semi-supervised benefit instead of
+    merely failing to help.
+    """
+    mask = np.asarray(binary, dtype=bool) & np.asarray(fov, dtype=bool)
+    if not mask.any():
+        return 0.0
+    return float((np.asarray(truth, dtype=bool) & mask).sum() / mask.sum())
+
+
+def summarize(values: Sequence[float]) -> dict[str, float]:
+    """mean / sd / min / max, for the report tables."""
+    arr = np.asarray(values, dtype=float)
+    return {
+        "mean": float(arr.mean()),
+        "sd": float(arr.std(ddof=1)) if arr.size > 1 else 0.0,
+        "min": float(arr.min()),
+        "max": float(arr.max()),
+    }
+
+
+def cl_dice_noise(items: Sequence[HRFImage]) -> list[float]:
+    """The same one-pixel perturbation, scored with clDice.
+
+    Reported separately because clDice is topology-sensitive and a one-pixel
+    erosion can sever thin vessels outright -- so the annotation-noise floor is
+    expected to be far worse here than for Dice, and any clDice comparison
+    between arms has to clear that larger bar.
+    """
+    out: list[float] = []
+    for item in items:
+        fov = load_mask(item)
+        truth = load_label(item) & fov
+        out.append(cl_dice(binary_erosion(truth, disk(1)) & fov, truth))
+    return out
