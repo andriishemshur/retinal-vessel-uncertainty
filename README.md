@@ -118,48 +118,53 @@ The two comparisons about *how much data* keep their direction under every
 annotation, so their signs are defensible. Their magnitudes are not: a
 5–6× swing means no number attached to them means anything.
 
-### The group gap is mostly vessel width, not difficulty
+### The model is worse on pathological retinas, and it is not the disease
 
-The healthy-versus-pathological gap reported below has a simpler explanation
-than the model finding disease hard:
+This is the one headline reading in the project that survived every check aimed
+at it. Five seeds, twelve test images, four per group:
 
-| group | vessel pixels | centreline pixels | mean vessel width | Dice |
+| group | Dice | 95% CI | AUC-PR | 95% CI |
 |---|---|---|---|---|
-| healthy | 10.55% | 0.948% | 11.1 px | 0.854 |
-| diabetic retinopathy | 9.21% | 1.098% | 8.4 px | 0.779 |
-| glaucoma | 8.50% | 1.057% | 8.0 px | 0.777 |
+| healthy | **0.8603** | [0.8512, 0.8694] | **0.9435** | [0.9352, 0.9518] |
+| diabetic retinopathy | 0.7795 | [0.7485, 0.8047] | 0.8640 | [0.8325, 0.8900] |
+| glaucoma | 0.7796 | [0.7613, 0.8017] | 0.8660 | [0.8466, 0.8895] |
 
-**Healthy retinas carry vessels 35% wider than pathological ones**, and Dice on a
+Healthy minus the rest: **+0.0807 Dice, 95% CI [+0.0606, +0.1013]**. Every
+healthy image scores above every pathological one, so the exact permutation test
+returns the smallest value it can, p = 1/495 = 0.002. Across the five seeds the
+gap moves between +0.0762 and +0.0839 — an order of magnitude smaller than the
+gap itself, which is what distinguishes this from the three readings in this
+project that did not survive replication.
+
+Diabetic retinopathy and glaucoma are indistinguishable from each other (0.7795
+vs 0.7796), so the axis is pathology in general and not a specific disease. The
+model is worst exactly where the task exists: these images are taken to diagnose
+diabetic retinopathy.
+
+**But the gap is mostly vessel width, not difficulty.**
+
+| group | vessel pixels | centreline pixels | mean vessel width |
+|---|---|---|---|
+| healthy | 10.55% | 0.948% | 11.1 px |
+| diabetic retinopathy | 9.21% | 1.098% | 8.4 px |
+| glaucoma | 8.50% | 1.057% | 8.0 px |
+
+Healthy retinas carry vessels 35% wider than pathological ones, and Dice on a
 thin structure is dominated by boundary error — a fixed boundary error costs
-proportionally more on a narrow vessel than a wide one. The Dice ordering
-follows the width ordering exactly.
+proportionally more on a narrow vessel than a wide one. The Dice ordering follows
+the width ordering exactly.
 
 An earlier version of this README argued that AUC-PR corroborated the gap
-"independently of the threshold". That inference was wrong: AUC-PR is
-threshold-free but its baseline *is* the positive rate, so it is sensitive to
-prevalence in the same way Dice is and cannot serve as independent evidence
-against a prevalence explanation. The claim is withdrawn.
+"independently of the threshold". Half of that was wrong. What holds: AUC-PR is
+threshold-free and shows a gap of the same size, so **no choice of operating
+point closes it**. What does not hold: that this is evidence against the width
+explanation. AUC-PR's baseline *is* the positive rate, and the groups differ in
+prevalence, so it is sensitive to exactly the same confound Dice is. It cannot
+serve as independent corroboration, and the claim that it did is withdrawn.
 
-What survives: the model performs worse on pathological retinas. What does not:
-the explanation that it does so because disease makes segmentation harder.
-
-### The aggregate hides where the model actually fails
-
-| clinical group | Dice | AUC-PR |
-|---|---|---|
-| healthy | 0.854 | 0.939 |
-| diabetic retinopathy | 0.779 | 0.861 |
-| glaucoma | 0.777 | 0.859 |
-
-Healthy retinas separate completely from pathological ones — every healthy image
-scores above every diseased one. Exact permutation test: p = 0.002. Diabetic
-retinopathy and glaucoma are indistinguishable from each other, so the axis is
-pathology in general rather than a specific disease.
-
-The model is worst exactly where the task exists: these images are taken to
-diagnose diabetic retinopathy. And because AUC-PR is threshold-free and shows
-the same 8-point gap, no amount of threshold tuning will close it — the
-difficulty is in the representation.
+What survives: the model performs worse on pathological retinas, by a margin
+this data can locate. What does not: the explanation that it does so because
+disease makes segmentation harder.
 
 ### Unlabeled data helps — and filtering it destroys the benefit
 
@@ -308,6 +313,12 @@ number came with a mechanism that sounded convincing. **Every claim in this
 README about one arm beating another rests on five seeds per arm**, because
 three separate single-run readings turned out to be luck.
 
+Applying the same scepticism to this project's own headline finding is the
+reason the clinical gap above is reported with an interval and a per-seed range.
+It is the one reading that came through unchanged: +0.0807, moving by less than
+0.008 across five initialisations. A check is only worth anything if it was
+allowed to come back either way.
+
 ## Limitations
 
 - **Twelve test images.** Bootstrap intervals are roughly ±2.4 Dice points wide.
@@ -365,6 +376,7 @@ uv run rvu queue   configs/queue/                   # every arm, unattended
 uv run rvu compare --against supervised-unet        # paired comparison
 uv run rvu seeds                                    # across seed replicates
 uv run rvu uncertainty runs/<run>/ --member runs/<other>/
+uv run rvu group-gap supervised-unet                 # the clinical gap, with an interval
 uv run rvu diagnose                                 # can the measurement bear the claims
 uv run rvu filter-diagnosis teacher12-seed-1        # what the confidence filter discards
 ```

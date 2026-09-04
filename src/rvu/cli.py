@@ -413,10 +413,11 @@ def compare(
 ) -> None:
     """Table every finished run side by side, overall and per clinical group.
 
-    Reported per group as well as overall, because the baseline showed a 7.6-point
-    gap between healthy and pathological retinas (p = 0.002). An aggregate number
-    can improve while the pathological images -- the ones the task exists for --
-    do not move at all.
+    Reported per group as well as overall, because healthy retinas beat
+    pathological ones by 8.1 Dice points, 95% CI [6.1, 10.1] over five seeds. An
+    aggregate number can improve while the pathological images -- the ones the
+    task exists for -- do not move at all. For the gap itself with its interval,
+    use `rvu group-gap`; these per-group columns are means without one.
     """
     import json
 
