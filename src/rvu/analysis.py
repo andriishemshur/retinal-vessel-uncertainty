@@ -110,3 +110,102 @@ def permutation_test(
             or values[in_group].max() < values[~in_group].min()
         ),
     )
+
+
+# --- the group gap, across seeds, with an interval on it -------------------
+
+
+@dataclass
+class GroupGap:
+    """The healthy-versus-pathological gap, reported so it can be disbelieved.
+
+    Every earlier version of this comparison was a single seed and a bare mean.
+    Three such readings in this project evaporated under replication, so this
+    one carries both sources of noise: the images (bootstrap interval, four per
+    group) and the initialisation (the per-seed gaps, reported in full).
+    """
+
+    metric: str
+    n_seeds: int
+    means: dict[str, float]
+    intervals: dict[str, tuple[float, float]]
+    gap: float
+    gap_ci: tuple[float, float]
+    per_seed_gaps: list[float]
+    p_value: float
+    n_permutations: int
+
+    @property
+    def resolved(self) -> bool:
+        """Does the interval exclude zero -- i.e. can this data see the gap at all?"""
+        return self.gap_ci[0] > 0.0 or self.gap_ci[1] < 0.0
+
+
+def group_gap(
+    per_seed_rows: Sequence[Sequence[dict[str, Any]]],
+    *,
+    metric: str = "dice",
+    reference: str = "healthy",
+    seed: int = 0,
+) -> GroupGap:
+    """Average each image over seeds, then compare the reference group to the rest.
+
+    Averaging over seeds first is deliberate: the question is whether HEALTHY
+    IMAGES score higher than pathological ones, so the image is the unit and the
+    initialisation is noise to be averaged out -- not a second sample that would
+    inflate n from 12 to 60 and manufacture significance.
+    """
+    from rvu.metrics.bootstrap import bootstrap_ci, unpaired_bootstrap_diff
+
+    if not per_seed_rows:
+        raise ValueError("no runs given")
+
+    scores: dict[str, list[float]] = {}
+    groups: dict[str, str] = {}
+    for rows in per_seed_rows:
+        for row in rows:
+            scores.setdefault(row["image_id"], []).append(float(row[metric]))
+            groups[row["image_id"]] = str(row["group"])
+
+    n_seeds = len(per_seed_rows)
+    if any(len(v) != n_seeds for v in scores.values()):
+        raise ValueError("runs do not share a test set -- refusing to average them")
+
+    averaged = [
+        {"image_id": k, "group": groups[k], metric: float(np.mean(v))}
+        for k, v in sorted(scores.items())
+    ]
+    if reference not in {row["group"] for row in averaged}:
+        raise ValueError(f"no images in group {reference!r}")
+
+    inside = np.array([r[metric] for r in averaged if r["group"] == reference])
+    outside = np.array([r[metric] for r in averaged if r["group"] != reference])
+    gap, low, high = unpaired_bootstrap_diff(inside, outside, seed=seed)
+
+    per_seed = []
+    for rows in per_seed_rows:
+        a = np.array([float(r[metric]) for r in rows if r["group"] == reference])
+        b = np.array([float(r[metric]) for r in rows if r["group"] != reference])
+        per_seed.append(float(a.mean() - b.mean()))
+
+    test = permutation_test(averaged, reference, metric=metric)
+    by_group = {s.group: s for s in summarize_by_group(averaged, metric=metric)}
+    intervals = {}
+    for name in by_group:
+        values = np.array(
+            [r[metric] for r in averaged if r["group"] == name], dtype=float
+        )
+        _, lo, hi = bootstrap_ci(values, seed=seed)
+        intervals[name] = (lo, hi)
+
+    return GroupGap(
+        metric=metric,
+        n_seeds=n_seeds,
+        means={k: v.mean for k, v in by_group.items()},
+        intervals=intervals,
+        gap=gap,
+        gap_ci=(low, high),
+        per_seed_gaps=per_seed,
+        p_value=test.p_value,
+        n_permutations=test.n_permutations,
+    )

@@ -1121,3 +1121,69 @@ def manifest(
 
 if __name__ == "__main__":
     app()
+
+
+@app.command("group-gap")
+def group_gap_command(
+    arm: Annotated[str, typer.Argument()],
+    metric: Annotated[str, typer.Option("--metric")] = "dice",
+    reference: Annotated[str, typer.Option("--reference")] = "healthy",
+    runs_dir: Annotated[Path, typer.Option("--runs-dir")] = Path("runs"),
+) -> None:
+    """Is the healthy-versus-pathological gap larger than this data can explain?
+
+    The gap has been quoted throughout this project as a headline result, and
+    until now it was one seed and a bare difference of means. Three other
+    single-seed readings in this study did not survive replication, so this one
+    is reported with both sources of noise it is exposed to: four images per
+    group, and five initialisations.
+    """
+    import json
+
+    from rvu.analysis import group_gap
+    from rvu.seed_analysis import group_key
+
+    per_seed = []
+    for path in sorted(runs_dir.glob("*/manifest.json")):
+        data = json.loads(path.read_text())
+        if not data.get("metrics", {}).get("test"):
+            continue
+        if group_key(data["config"]["name"]) != arm:
+            continue
+        per_seed.append(data["metrics"]["test"]["per_image"])
+    if not per_seed:
+        console.print(f"[red]no finished runs in arm {arm!r}[/red]")
+        raise typer.Exit(code=1)
+
+    result = group_gap(per_seed, metric=metric, reference=reference)
+
+    table = Table(title=f"{metric} by clinical group — arm '{arm}', {result.n_seeds} seeds")
+    for column in ("group", "mean", "95% CI"):
+        table.add_column(column, justify="left" if column == "group" else "right")
+    for name in sorted(result.means):
+        low, high = result.intervals[name]
+        table.add_row(name, f"{result.means[name]:.4f}", f"[{low:.4f}, {high:.4f}]")
+    console.print(table)
+
+    spread = (
+        f"{min(result.per_seed_gaps):+.4f} to {max(result.per_seed_gaps):+.4f}"
+        if result.n_seeds > 1
+        else "single seed"
+    )
+    verdict = (
+        "[green]interval excludes zero[/green]"
+        if result.resolved
+        else "[yellow]interval contains zero — unresolved on this data[/yellow]"
+    )
+    console.print(
+        f"\n{reference} minus the rest: [bold]{result.gap:+.4f}[/bold] "
+        f"[{result.gap_ci[0]:+.4f}, {result.gap_ci[1]:+.4f}]  {verdict}"
+        f"\nacross seeds the gap ranges {spread}"
+        f"\nexact permutation test: p = {result.p_value:.4f} "
+        f"over {result.n_permutations} arrangements"
+    )
+    console.print(
+        "\n[dim]The permutation test asks whether the LABELS carry information; the "
+        "interval asks how precisely the size of the gap is known. They can disagree, "
+        "and if they do, both go in the report.[/dim]"
+    )

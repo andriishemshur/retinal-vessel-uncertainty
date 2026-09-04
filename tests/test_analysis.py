@@ -2,7 +2,7 @@
 
 import pytest
 
-from rvu.analysis import permutation_test, summarize_by_group
+from rvu.analysis import group_gap, permutation_test, summarize_by_group
 
 
 def rows(**by_group):
@@ -44,3 +44,37 @@ def test_group_must_exist_and_not_be_everything():
     data = rows(a=[0.1, 0.2])
     with pytest.raises(ValueError, match="empty or contains every image"):
         permutation_test(data, "a")
+
+
+def _rows(scores, offset=0.0):
+    groups = ["healthy"] * 4 + ["diabetic"] * 4 + ["glaucoma"] * 4
+    return [
+        {"image_id": f"{i:02d}", "group": g, "dice": s + offset}
+        for i, (g, s) in enumerate(zip(groups, scores, strict=True))
+    ]
+
+
+def test_group_gap_reports_a_separated_gap_with_an_interval_clear_of_zero():
+    separated = [0.86, 0.85, 0.87, 0.84] + [0.78, 0.77, 0.79, 0.76] * 2
+    result = group_gap([_rows(separated), _rows(separated, 0.001)], metric="dice")
+
+    assert result.n_seeds == 2
+    assert result.gap > 0.05
+    assert result.resolved
+    # complete separation of 4 from 12 is the smallest p the test can return
+    assert result.p_value == pytest.approx(1 / 495)
+
+
+def test_group_gap_leaves_an_overlapping_gap_unresolved():
+    overlapping = [0.82, 0.79, 0.85, 0.77] + [0.81, 0.78, 0.84, 0.80] * 2
+    result = group_gap([_rows(overlapping)], metric="dice")
+
+    assert not result.resolved
+    assert result.gap_ci[0] < 0.0 < result.gap_ci[1]
+
+
+def test_group_gap_refuses_to_average_runs_scored_on_different_images():
+    good = _rows([0.8] * 12)
+    other = [dict(row, image_id=row["image_id"] + "x") for row in good]
+    with pytest.raises(ValueError, match="test set"):
+        group_gap([good, other])
