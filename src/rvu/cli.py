@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated
 
+import numpy as np
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -851,6 +852,97 @@ def diagnose(
         "  [dim]If the healthy group carries more vessel than the pathological ones, "
         "the 8-point Dice gap may be prevalence rather than difficulty.[/dim]"
     )
+
+
+@app.command()
+def robustness(
+    runs: Annotated[list[Path], typer.Argument(exists=True, file_okay=False)],
+    device: Annotated[str, typer.Option("--device")] = "cuda",
+) -> None:
+    """Does the ranking of these arms survive a one-pixel change in the annotation?
+
+    On this data a one-pixel move of the ground-truth boundary is worth about
+    0.12 Dice, while the entire spread between arms is 0.010 -- a factor of
+    twelve. That alone does not invalidate the comparisons: every arm is scored
+    against the same target, so a systematic bias in the target largely cancels.
+
+    What it does mean is that the ranking must be demonstrated to survive an
+    equally defensible annotation rather than assumed to. This re-scores each arm
+    against the truth grown and shrunk by one pixel and reports whether the order
+    changes. If it does, no comparison in this study is reportable.
+    """
+    import json
+
+    import torch
+
+    from rvu.config import ExperimentConfig
+    from rvu.diagnostics import perturbed_truth
+    from rvu.evaluation import predict_all
+    from rvu.metrics.segmentation import dice
+    from rvu.models.factory import build_model
+    from rvu.seeding import seed_everything
+
+    modes = ("as-is", "grown", "shrunk")
+    results: dict[str, dict[str, float]] = {}
+
+    for run in runs:
+        manifest = json.loads((run / "manifest.json").read_text())
+        cfg = ExperimentConfig.model_validate(manifest["config"])
+        seed_everything(cfg.seed, deterministic=cfg.train.deterministic)
+        images, _, test_ids = _partition(cfg)
+
+        state = torch.load(run / "best.pt", map_location=device, weights_only=False)
+        model = build_model(ExperimentConfig.model_validate(state["config"]).model)
+        model.load_state_dict(state["model_state_dict"])
+        model.to(device).eval()
+
+        threshold = manifest.get("extra", {}).get("threshold", cfg.eval.threshold)
+        predictions = predict_all(
+            model, [images[i] for i in test_ids], device=device,
+            tile=cfg.eval.tile, overlap=cfg.eval.overlap,
+        )
+        results[cfg.name] = {
+            mode: float(
+                np.mean([
+                    dice(
+                        (p.prob >= threshold) & p.fov,
+                        perturbed_truth(p.truth, p.fov, mode),
+                    )
+                    for p in predictions
+                ])
+            )
+            for mode in modes
+        }
+        console.print(f"[dim]scored {cfg.name}[/dim]")
+
+    table = Table(title="mean Dice under three equally defensible annotations")
+    table.add_column("arm")
+    for mode in modes:
+        table.add_column(mode, justify="right")
+    table.add_column("rank (as-is → grown → shrunk)", justify="right")
+
+    order = {
+        mode: [n for n, _ in sorted(results.items(), key=lambda kv: -kv[1][mode])]
+        for mode in modes
+    }
+    for name in order["as-is"]:
+        ranks = " → ".join(str(order[m].index(name) + 1) for m in modes)
+        table.add_row(name, *[f"{results[name][m]:.4f}" for m in modes], ranks)
+    console.print(table)
+
+    stable = all(order[m] == order["as-is"] for m in modes)
+    if stable:
+        console.print(
+            "\n[green]The ranking is unchanged under both perturbations.[/green] "
+            "The comparisons survive annotation ambiguity, even though the absolute "
+            "numbers do not."
+        )
+    else:
+        console.print(
+            "\n[red]The ranking changes.[/red] An equally defensible annotation "
+            "reorders these arms, so the differences between them are not reportable "
+            "as differences in segmentation quality."
+        )
 
 
 @app.command()

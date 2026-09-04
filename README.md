@@ -63,6 +63,56 @@ does not help over a plain U-Net, so the two effects cancel.
 The pretrained arm also peaks at epoch 9–14 against the custom net's 34 and
 drives training loss to 0.025 against 0.087. It memorises 27 images far faster.
 
+### Every difference in this study is smaller than the annotation itself
+
+HRF ships one annotator, so inter-observer agreement cannot be measured. As a
+substitute, the ground truth was perturbed by one pixel and re-scored against
+itself:
+
+| perturbation of the ground truth | Dice against the original |
+|---|---|
+| grown by 1 px | 0.9028 |
+| shrunk by 1 px | 0.8790 |
+| shifted 1 px diagonally | 0.8924 |
+
+**One pixel of annotation ambiguity is worth about 0.12 Dice. The entire spread
+between every arm in this study is 0.010** — a factor of twelve. Published
+inter-observer agreement on retinal vessels sits around 0.80, which is where all
+of these models sit too.
+
+This does not make the comparisons meaningless on its own: every arm is scored
+against the same target, so a systematic bias in that target largely cancels.
+What it does mean is that the *ranking* has to be shown to survive an equally
+defensible annotation rather than assumed to — which `rvu robustness` tests
+directly. But no absolute number here should be read as a measurement of
+segmentation quality. They are measurements of agreement with one annotator's
+hand.
+
+### The group gap is mostly vessel width, not difficulty
+
+The healthy-versus-pathological gap reported below has a simpler explanation
+than the model finding disease hard:
+
+| group | vessel pixels | centreline pixels | mean vessel width | Dice |
+|---|---|---|---|---|
+| healthy | 10.55% | 0.948% | 11.1 px | 0.854 |
+| diabetic retinopathy | 9.21% | 1.098% | 8.4 px | 0.779 |
+| glaucoma | 8.50% | 1.057% | 8.0 px | 0.777 |
+
+**Healthy retinas carry vessels 35% wider than pathological ones**, and Dice on a
+thin structure is dominated by boundary error — a fixed boundary error costs
+proportionally more on a narrow vessel than a wide one. The Dice ordering
+follows the width ordering exactly.
+
+An earlier version of this README argued that AUC-PR corroborated the gap
+"independently of the threshold". That inference was wrong: AUC-PR is
+threshold-free but its baseline *is* the positive rate, so it is sensitive to
+prevalence in the same way Dice is and cannot serve as independent evidence
+against a prevalence explanation. The claim is withdrawn.
+
+What survives: the model performs worse on pathological retinas. What does not:
+the explanation that it does so because disease makes segmentation harder.
+
 ### The aggregate hides where the model actually fails
 
 | clinical group | Dice | AUC-PR |
@@ -210,6 +260,27 @@ three separate single-run readings turned out to be luck.
 - **Conformal coverage assumes exchangeability**, which pixels within one image
   clearly violate. The guarantee is therefore measured on test data rather than
   trusted from theory — it came out at 0.9481 against a target of 0.950.
+- **The conformal guarantee is pixel-level and cannot be made image-level here.**
+  Split conformal needs the ⌈(n+1)(1−α)⌉-th order statistic; with 6 calibration
+  images and α = 0.05 that is the 7th of 6, which does not exist. An image-level
+  95% guarantee is unreachable on this calibration set by any method.
+- **The temperature and the conformal quantile are fitted on the same pixels**,
+  breaking split conformal's requirement that the calibration set be independent
+  of the scoring function. Not yet fixed.
+- **The significance tests measure the wrong variance component.** Permutation
+  over seeds holds the test set fixed and answers "does initialisation matter".
+  The dominant uncertainty is which 12 of 45 images landed in the test set, and
+  this design does not address it. Both "significant" results also sit at the
+  resolution floor of their tests — 2/252 and 1/495 are the smallest values
+  those tests can return — so what they establish is complete rank separation,
+  not an effect size. No correction for multiple comparisons was applied.
+- **The label budget is 18 images, not 12.** The semi-supervised arms tune the
+  threshold, the temperature and the conformal quantile on 6 fully annotated
+  validation images. Comparisons within the table are fair because every arm
+  uses them, but "works with 12 labeled images" overstates it.
+- **The semi-supervised gain is not separated from simply seeing more input.**
+  The pseudo-label arm sees pixels from 27 images and the control from 12; no
+  arm isolates the pseudo-labels from the extra input diversity.
 
 ## Running it
 

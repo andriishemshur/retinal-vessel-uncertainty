@@ -177,3 +177,27 @@ def cl_dice_noise(items: Sequence[HRFImage]) -> list[float]:
         truth = load_label(item) & fov
         out.append(cl_dice(binary_erosion(truth, disk(1)) & fov, truth))
     return out
+
+
+# --- 4. does the ranking of arms survive a plausible annotation? -----------
+
+
+def perturbed_truth(truth: BoolArray, fov: BoolArray, mode: str) -> BoolArray:
+    """The ground truth as a slightly different-but-equally-defensible annotator
+    might have drawn it.
+
+    A one-pixel move of the boundary costs about 0.12 Dice on this data, twelve
+    times the entire spread of arms in the study. That does not by itself
+    invalidate the comparisons -- every arm is scored against the same target,
+    so a systematic bias in the target can cancel. What it does mean is that the
+    *ranking* has to be shown to survive, rather than assumed to.
+    """
+    mask = np.asarray(fov, dtype=bool)
+    base = np.asarray(truth, dtype=bool) & mask
+    if mode == "as-is":
+        return base
+    if mode == "grown":
+        return binary_dilation(base, disk(1)) & mask
+    if mode == "shrunk":
+        return binary_erosion(base, disk(1)) & mask
+    raise ValueError(f"unknown perturbation {mode!r}")
