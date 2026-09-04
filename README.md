@@ -81,6 +81,36 @@ diagnose diabetic retinopathy. And because AUC-PR is threshold-free and shows
 the same 8-point gap, no amount of threshold tuning will close it — the
 difficulty is in the representation.
 
+### Unlabeled data helps — and filtering it destroys the benefit
+
+Twelve labeled images, with the annotations of fifteen more withheld, five seeds
+per arm:
+
+| arm | Dice | vs control |
+|---|---|---|
+| control — 12 labels, no unlabeled data | 0.7962 ± 0.0041 | — |
+| pseudo-labeling, no filtering | **0.8021 ± 0.0019** | +0.0059, p = 0.008 |
+| pseudo-labeling, 90% confidence filter, ensemble teacher | 0.7988 ± 0.0049 | +0.0026, p = 0.39 |
+| ceiling — all 27 labels | 0.8065 ± 0.0013 | +0.0103 |
+
+The 2024 thesis's conclusion that unlabeled data helps is **confirmed**: every one
+of the five pseudo-labeled runs beat every one of the five controls, which is the
+smallest p an exact permutation test can return. The effect closes **57% of the
+gap** between 12 and 27 labeled images.
+
+Two corrections to how it was reported, though. The improvement is +0.6 Dice
+points, not the +4 the thesis implies. And **filtering the pseudo-labels removes
+the benefit** — the arm that trains on every pixel beats the arm that keeps only
+the confident 90%, and the effect is monotone across filter strengths. The
+uncertain pixels are the thin vessels, which is exactly the signal the student
+has nothing else to learn from; discarding them leaves only the parts it already
+gets right. The 2024 pipeline filtered heavily, by vessel density against a
+hand-picked reference set.
+
+A secondary effect worth more than it looks: unlabeled data **halved the seed
+variance**, from 0.0041 to 0.0019. Even where the mean gain is modest, a model
+that lands in the same place run to run is worth having.
+
 ### Calibration is cheap; knowing which images are hard is not
 
 A five-member deep ensemble, with the temperature and the conformal band both
@@ -147,6 +177,13 @@ it used simply happened to be the weakest of its five. A test answers the
 question it is given, and "did these two runs differ" is not "is this
 architecture better".
 
+The same correction happened twice more. A single-seed reading of the ensemble
+teacher put it at 0.8050 and closing 85% of the label gap; five seeds put it at
+0.7988 and closing 26%, indistinguishable from the control. Each time the first
+number came with a mechanism that sounded convincing. **Every claim in this
+README about one arm beating another rests on five seeds per arm**, because
+three separate single-run readings turned out to be luck.
+
 ## Limitations
 
 - **Twelve test images.** Bootstrap intervals are roughly ±2.4 Dice points wide.
@@ -199,7 +236,7 @@ LoRA with gradient accumulation to fit.
 | 0 | Audit of the 2024 code | done |
 | 1 | Repository, splits, metrics, manifests | done |
 | 2 | Supervised arms, seed replicates, per-group analysis | done |
-| 3 | Semi-supervised, with the control arm that never existed | pending |
+| 3 | Semi-supervised, with the control arm that never existed | done |
 | 4 | Foundation models: SAM 2, MedSAM | pending |
 | 5 | Calibration, conformal, referral | core done |
 | 6 | Model card, demo, packaging | in progress |
