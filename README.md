@@ -9,11 +9,21 @@ Two years later I went back and audited my own code before trusting any of it.
 The audit is [`docs/audit-2024.md`](docs/audit-2024.md); this repository is the
 study rebuilt on top of it.
 
-**The headline result is not a Dice score.** It is this: a reviewer who corrects
-5% of each image raises Dice from 0.81 to 0.91, where correcting a random 5%
-reaches only 0.82. That sentence is what a segmentation model has to be able to
-support before anyone can deploy it, and producing it honestly is what the rest
-of this repository is for.
+**The headline result is what did not survive.** An external review of this
+work, followed by three diagnostics run in response, retired most of its
+conclusions:
+
+| claim | status after the checks |
+|---|---|
+| a plain U-Net beats an ImageNet-pretrained encoder | **withdrawn** — the ranking reverses under an equally defensible annotation |
+| the model is worse on diseased retinas because disease is harder | **withdrawn** — healthy retinas simply have 35% wider vessels |
+| AUC-PR corroborates that gap independently of the threshold | **withdrawn** — AUC-PR's baseline *is* the positive rate |
+| uncertainty tells you where the model errs | **reduced** — 94% of that is "errors are at boundaries" |
+| more labels help; unlabeled data helps | **survives in direction**, magnitude not meaningful |
+| calibration is fixable by one scalar | **survives** |
+
+What is left is worth more than the table it replaced, and the method that
+produced it is described below.
 
 ## What the audit found
 
@@ -87,6 +97,26 @@ defensible annotation rather than assumed to — which `rvu robustness` tests
 directly. But no absolute number here should be read as a measurement of
 segmentation quality. They are measurements of agreement with one annotator's
 hand.
+
+### Which comparisons survive a plausible annotation
+
+`rvu robustness` re-scores each arm against the ground truth grown and shrunk by
+one pixel — two annotations a second expert could equally have drawn:
+
+| comparison | as-is | grown | shrunk | verdict |
+|---|---|---|---|---|
+| U-Net vs ResNet34+ImageNet | +0.0039 | +0.0093 | −0.0025 | **sign reverses** |
+| 27 vs 12 labels | +0.0104 | +0.0163 | +0.0021 | sign holds, shrinks 5× |
+| pseudo-labelling vs control | +0.0069 | +0.0116 | +0.0011 | sign holds, shrinks 6× |
+
+The architecture comparison is not reportable. The ImageNet arm draws slightly
+thinner vessels than the custom U-Net, so it wins whenever the annotator drew
+thin ones and loses when they drew thick — the ordering is a property of the
+annotation, not of the models.
+
+The two comparisons about *how much data* keep their direction under every
+annotation, so their signs are defensible. Their magnitudes are not: a
+5–6× swing means no number attached to them means anything.
 
 ### The group gap is mostly vessel width, not difficulty
 
@@ -178,18 +208,27 @@ tested — MC Dropout, deep ensemble, entropy, disagreement — sits within one
 standard deviation of ordering the images at random. Reported as unresolved
 rather than as a result.
 
-**Pixel-level referral resolves cleanly**, and is the more honest deployment
-question anyway, since a reviewer corrects regions rather than whole images:
+**Pixel-level referral resolves — but mostly reproduces geometry.** The original
+version of this section compared uncertainty-guided review against *random*
+review, which is the weakest possible comparator. Adding a baseline that reviews
+the pixels nearest the predicted outline, consulting no probabilities at all:
 
-| reviewed | guided by uncertainty | random review |
-|---|---|---|
-| 1% | 0.8371 | 0.8143 |
-| 5% | **0.9116** | 0.8217 |
-| 10% | 0.9622 | 0.8310 |
+| reviewed | guided by uncertainty | nearest the outline | random | geometry explains |
+|---|---|---|---|---|
+| 1% | 0.8371 | 0.8332 | 0.8143 | 83% |
+| 5% | 0.9116 | 0.9061 | 0.8217 | **94%** |
+| 10% | 0.9622 | 0.9490 | 0.8310 | 90% |
 
-So the model knows *where* it errs inside an image, but not *which* images are
-harder. Those are different questions, and it answers the one that matters
-operationally.
+Reviewing 5% of the image really does raise Dice from 0.81 to 0.91. But 94% of
+that is achieved by looking near the predicted boundary, which needs no
+uncertainty estimate — segmentation error concentrates at edges, and finding
+edges is free. The model's confidence adds +0.0055 on top, growing to +0.0132 at
+10% review.
+
+So the honest claim is narrower than "the model knows where it errs": it knows
+slightly more than the outline of its own prediction already reveals. That
+margin is real and consistent, and it is a tenth of what the original
+formulation implied.
 
 ## What makes these numbers trustworthy
 

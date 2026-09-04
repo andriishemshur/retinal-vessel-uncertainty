@@ -16,7 +16,7 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 from scipy import ndimage
-from skimage.morphology import binary_dilation, binary_erosion, disk
+from skimage.morphology import dilation, disk, erosion
 
 from rvu.data.hrf import HRFImage, load_label, load_mask
 from rvu.metrics.segmentation import cl_dice, dice
@@ -58,8 +58,8 @@ def annotation_noise(items: Sequence[HRFImage]) -> list[AnnotationNoise]:
             AnnotationNoise(
                 image_id=item.image_id,
                 group=item.group,
-                dilated=dice(binary_dilation(truth, disk(1)) & fov, truth),
-                eroded=dice(binary_erosion(truth, disk(1)) & fov, truth),
+                dilated=dice(dilation(truth, disk(1)) & fov, truth),
+                eroded=dice(erosion(truth, disk(1)) & fov, truth),
                 jittered=dice(shifted, truth),
             )
         )
@@ -175,7 +175,7 @@ def cl_dice_noise(items: Sequence[HRFImage]) -> list[float]:
     for item in items:
         fov = load_mask(item)
         truth = load_label(item) & fov
-        out.append(cl_dice(binary_erosion(truth, disk(1)) & fov, truth))
+        out.append(cl_dice(erosion(truth, disk(1)) & fov, truth))
     return out
 
 
@@ -197,7 +197,7 @@ def perturbed_truth(truth: BoolArray, fov: BoolArray, mode: str) -> BoolArray:
     if mode == "as-is":
         return base
     if mode == "grown":
-        return binary_dilation(base, disk(1)) & mask
+        return dilation(base, disk(1)) & mask
     if mode == "shrunk":
-        return binary_erosion(base, disk(1)) & mask
+        return erosion(base, disk(1)) & mask
     raise ValueError(f"unknown perturbation {mode!r}")
