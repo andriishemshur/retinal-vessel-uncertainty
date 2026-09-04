@@ -86,3 +86,5 @@ def test_filter_composition_reports_what_an_edge_seeking_filter_discards():
     assert comp.vessel_share_discarded > comp.vessel_share_kept
     # and the centreline, being certain, survives untouched
     assert comp.skeleton_recall_kept == 1.0
+    # 8 rows of vessel, 2 of them boundary -> three quarters of the vessel survives
+    assert comp.vessel_recall_kept == pytest.approx(0.75)

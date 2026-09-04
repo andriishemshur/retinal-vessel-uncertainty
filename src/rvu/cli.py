@@ -935,8 +935,8 @@ def filter_diagnosis(
 
     table = Table(title=f"what the confidence filter discards — teacher '{cfg.name}'")
     for column in (
-        "keep", "vessel % of kept", "vessel % of discarded", "centreline kept",
-        "vessel edge discarded",
+        "keep", "vessel % of kept", "vessel % of discarded", "vessel kept",
+        "centreline kept", "vessel edge discarded",
     ):
         table.add_column(column, justify="right" if column != "keep" else "left")
 
@@ -948,6 +948,7 @@ def filter_diagnosis(
             f"{keep:.0%}",
             f"{np.mean([r.vessel_share_kept for r in rows]):.2%}",
             f"{np.mean([r.vessel_share_discarded for r in rows]):.2%}",
+            f"{np.mean([r.vessel_recall_kept for r in rows]):.1%}",
             f"{np.mean([r.skeleton_recall_kept for r in rows]):.1%}",
             f"{np.mean([r.boundary_share_discarded for r in rows]):.2%}",
         )

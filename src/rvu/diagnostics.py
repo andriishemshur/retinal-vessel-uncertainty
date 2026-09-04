@@ -213,6 +213,7 @@ class FilterComposition:
     keep_fraction: float
     vessel_share_kept: float        # of the kept pixels, how many are vessel
     vessel_share_discarded: float   # of the discarded pixels, how many are vessel
+    vessel_recall_kept: float       # share of ALL vessel pixels that survive
     skeleton_recall_kept: float     # share of the vessel CENTRELINE that survives
     boundary_share_discarded: float # of discarded pixels, how many sit on a vessel edge
 
@@ -251,6 +252,7 @@ def filter_composition(
         keep_fraction=float(kept[mask].mean()),
         vessel_share_kept=share(vessel, kept),
         vessel_share_discarded=share(vessel, discarded),
+        vessel_recall_kept=share(kept, vessel),
         skeleton_recall_kept=share(kept, skeleton),
         boundary_share_discarded=share(edge, discarded),
     )
