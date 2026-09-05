@@ -114,7 +114,7 @@ def commands(
     trainer: str,
     fold: int,
     gpu_memory_target: float = 6.0,
-    workers: int = 2,
+    workers: int = 0,
     compile_network: bool = False,
 ) -> list[str]:
     """The exact nnU-Net invocations for this export, as a runnable script.
@@ -133,12 +133,13 @@ def commands(
     GPU inductor reports too few SMs for its autotuner, and the compile itself
     is a large transient allocation before a single batch has been seen.
 
-    **Fewer augmentation workers.** The default worker count multiplied by a
-    1024x1536 patch is host RAM, not VRAM, and WSL2 gets half the machine's.
-    That is the likeliest thing to have killed the process without leaving a
-    Python traceback behind -- on the machine this was written for the whole
-    Linux VM has 8 GB, the same budget as the GPU, because WSL2 takes half of
-    a 16 GB host by default.
+    **No augmentation worker processes at all.** nnU-Net's background augmenters
+    pass batches between processes through shared memory, and under WSL2 that
+    is where this run stopped twice: the last line printed was `using pin_memory
+    on device 0`, the process stayed alive, and nothing followed. `0` selects
+    the single-threaded augmenter instead, which cannot deadlock on /dev/shm
+    because it never leaves the process. It is slower per epoch, and an epoch
+    that is slower than it needs to be still beats one that never starts.
     """
     raw = work_root / "raw"
     preprocessed = work_root / "preprocessed"

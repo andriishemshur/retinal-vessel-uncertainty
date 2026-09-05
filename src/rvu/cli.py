@@ -1211,7 +1211,9 @@ def nnunet_export(
     trainer: Annotated[str, typer.Option("--trainer")] = "nnUNetTrainer_250epochs",
     fold: Annotated[int, typer.Option("--fold")] = 0,
     gpu_memory_target: Annotated[float, typer.Option("--gpu-memory-target")] = 6.0,
-    workers: Annotated[int, typer.Option("--nnunet-workers")] = 2,
+    workers: Annotated[
+        int, typer.Option("--nnunet-workers", help="0 = single-threaded, safest under WSL2")
+    ] = 0,
 ) -> None:
     """Write the HRF dataset in nnU-Net's raw format, on this project's splits.
 
@@ -1453,7 +1455,9 @@ def phase4(
     smoke: Annotated[bool, typer.Option("--smoke")] = False,
     skip: Annotated[str, typer.Option("--skip", help="comma-separated arm names")] = "",
     gpu_memory_target: Annotated[float, typer.Option("--gpu-memory-target")] = 6.0,
-    workers: Annotated[int, typer.Option("--nnunet-workers")] = 2,
+    workers: Annotated[
+        int, typer.Option("--nnunet-workers", help="0 = single-threaded, safest under WSL2")
+    ] = 0,
     skip_done: Annotated[bool, typer.Option("--skip-done/--rerun")] = True,
 ) -> None:
     """Every Phase 4 arm in one command, cheapest first, continuing past failures.
