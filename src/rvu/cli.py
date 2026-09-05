@@ -1210,6 +1210,8 @@ def nnunet_export(
     work: Annotated[Path, typer.Option("--work")] = Path("~/nnunet"),
     trainer: Annotated[str, typer.Option("--trainer")] = "nnUNetTrainer_250epochs",
     fold: Annotated[int, typer.Option("--fold")] = 0,
+    gpu_memory_target: Annotated[float, typer.Option("--gpu-memory-target")] = 6.0,
+    workers: Annotated[int, typer.Option("--nnunet-workers")] = 4,
 ) -> None:
     """Write the HRF dataset in nnU-Net's raw format, on this project's splits.
 
@@ -1235,7 +1237,11 @@ def nnunet_export(
     script = work_root / "run_nnunet.sh"
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text("\n".join(["#!/usr/bin/env bash", *nnunet.commands(
-        work_root, trainer=trainer, fold=fold
+        work_root,
+        trainer=trainer,
+        fold=fold,
+        gpu_memory_target=gpu_memory_target,
+        workers=workers,
     )]) + "\n")
     script.chmod(0o755)
 
@@ -1446,6 +1452,9 @@ def phase4(
     fold: Annotated[int, typer.Option("--fold")] = 0,
     smoke: Annotated[bool, typer.Option("--smoke")] = False,
     skip: Annotated[str, typer.Option("--skip", help="comma-separated arm names")] = "",
+    gpu_memory_target: Annotated[float, typer.Option("--gpu-memory-target")] = 6.0,
+    workers: Annotated[int, typer.Option("--nnunet-workers")] = 4,
+    skip_done: Annotated[bool, typer.Option("--skip-done/--rerun")] = True,
 ) -> None:
     """Every Phase 4 arm in one command, cheapest first, continuing past failures.
 
@@ -1484,6 +1493,19 @@ def phase4(
     outcomes: list[tuple[str, str]] = []
 
     skipped = {s.strip() for s in skip.split(",") if s.strip()}
+    if skip_done:
+        import json
+
+        for path in runs_dir.glob("*/manifest.json"):
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            if data.get("metrics", {}).get("test"):
+                # An arm that already produced test metrics is finished. Without
+                # this, resuming after a crash in the last arm retrains the two
+                # that succeeded -- which is how a night gets spent twice.
+                skipped.add(str(data["config"]["name"]).split("-seed-")[0])
 
     def step(name: str, fn: Callable[[], None]) -> None:
         if any(token in name for token in skipped):
@@ -1499,19 +1521,26 @@ def phase4(
             console.print(traceback.format_exc())
             outcomes.append((name, "FAILED"))
 
-    step("sam2 zero-shot", lambda: sam2_zeroshot(
+    step("sam2-zeroshot", lambda: sam2_zeroshot(
         config=config_dir / "01-sam2.yaml", runs_dir=runs_dir
     ))
-    step("medsam lora", lambda: train(
+    step("medsam-lora", lambda: train(
         config=config_dir / "02-medsam-lora.yaml", runs_dir=runs_dir, device=device
     ))
 
     def run_nnunet() -> None:
-        nnunet_export(config=config_dir / "03-nnunet.yaml", work=work, trainer=trainer, fold=fold)
+        nnunet_export(
+            config=config_dir / "03-nnunet.yaml",
+            work=work,
+            trainer=trainer,
+            fold=fold,
+            gpu_memory_target=gpu_memory_target,
+            workers=workers,
+        )
         subprocess.run(["bash", str(work_root / "run_nnunet.sh")], check=True)
         nnunet_score(config=config_dir / "03-nnunet.yaml", work=work, runs_dir=runs_dir)
 
-    step("nnunet 2d", run_nnunet)
+    step("nnunet-2d", run_nnunet)
 
     console.rule("[bold]phase 4 finished")
     table = Table()

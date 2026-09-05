@@ -108,23 +108,57 @@ def export(
     return root
 
 
-def commands(work_root: Path, *, trainer: str, fold: int) -> list[str]:
-    """The exact nnU-Net invocations for this export, as a runnable script."""
+def commands(
+    work_root: Path,
+    *,
+    trainer: str,
+    fold: int,
+    gpu_memory_target: float = 6.0,
+    workers: int = 4,
+    compile_network: bool = False,
+) -> list[str]:
+    """The exact nnU-Net invocations for this export, as a runnable script.
+
+    Three departures from the copy-paste defaults, each because the defaults
+    killed the run on this machine:
+
+    **A smaller memory target.** Left to itself the planner chose a 1024x1536
+    patch with batch 2 and a nine-stage encoder, which is what it should choose
+    for a card with room for it. Asking for a smaller target makes it plan a
+    configuration that fits instead of one that dies partway through the first
+    epoch. It is still nnU-Net choosing the configuration -- only the budget it
+    is planning against has changed, and the budget is recorded here.
+
+    **torch.compile off.** nnU-Net 2.8 compiles the network by default. On this
+    GPU inductor reports too few SMs for its autotuner, and the compile itself
+    is a large transient allocation before a single batch has been seen.
+
+    **Fewer augmentation workers.** The default worker count multiplied by a
+    1024x1536 patch is host RAM, not VRAM, and WSL2 gets half the machine's.
+    That is the likeliest thing to have killed the process without leaving a
+    Python traceback behind.
+    """
     raw = work_root / "raw"
     preprocessed = work_root / "preprocessed"
     results = work_root / "results"
     predictions = work_root / "predictions"
+    plans = f"nnUNetPlans_{gpu_memory_target:g}gb".replace(".", "_")
     return [
         "set -euo pipefail",
         f"export nnUNet_raw={raw}",
         f"export nnUNet_preprocessed={preprocessed}",
         f"export nnUNet_results={results}",
+        f"export nnUNet_n_proc_DA={workers}",
+        f"export nnUNet_compile={'t' if compile_network else 'f'}",
         f"mkdir -p {preprocessed} {results} {predictions}",
-        f"nnUNetv2_plan_and_preprocess -d {DATASET_ID} -c 2d --verify_dataset_integrity",
-        f"nnUNetv2_train {DATASET_ID} 2d {fold} -tr {trainer}",
+        (
+            f"nnUNetv2_plan_and_preprocess -d {DATASET_ID} -c 2d --verify_dataset_integrity "
+            f"-gpu_memory_target {gpu_memory_target} -overwrite_plans_name {plans}"
+        ),
+        f"nnUNetv2_train {DATASET_ID} 2d {fold} -tr {trainer} -p {plans}",
         (
             f"nnUNetv2_predict -i {raw / DATASET_NAME / 'imagesTs'} -o {predictions} "
-            f"-d {DATASET_ID} -c 2d -f {fold} -tr {trainer} --save_probabilities"
+            f"-d {DATASET_ID} -c 2d -f {fold} -tr {trainer} -p {plans} --save_probabilities"
         ),
     ]
 
