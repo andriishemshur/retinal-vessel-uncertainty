@@ -114,7 +114,7 @@ def commands(
     trainer: str,
     fold: int,
     gpu_memory_target: float = 6.0,
-    workers: int = 4,
+    workers: int = 2,
     compile_network: bool = False,
 ) -> list[str]:
     """The exact nnU-Net invocations for this export, as a runnable script.
@@ -136,7 +136,9 @@ def commands(
     **Fewer augmentation workers.** The default worker count multiplied by a
     1024x1536 patch is host RAM, not VRAM, and WSL2 gets half the machine's.
     That is the likeliest thing to have killed the process without leaving a
-    Python traceback behind.
+    Python traceback behind -- on the machine this was written for the whole
+    Linux VM has 8 GB, the same budget as the GPU, because WSL2 takes half of
+    a 16 GB host by default.
     """
     raw = work_root / "raw"
     preprocessed = work_root / "preprocessed"
