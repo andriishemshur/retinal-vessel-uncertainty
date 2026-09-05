@@ -151,14 +151,19 @@ def commands(
         f"export nnUNet_raw={raw}",
         f"export nnUNet_preprocessed={preprocessed}",
         f"export nnUNet_results={results}",
-        f"export nnUNet_n_proc_DA={workers}",
+        # The planner calls torch.set_num_threads with this value, which rejects
+        # zero, so the setting cannot be exported globally. Only the trainer
+        # understands 0 as "do augmentation in this process", and only the
+        # trainer is where the deadlock was.
+        f"export nnUNet_n_proc_DA={max(workers, 1)}",
         f"export nnUNet_compile={'t' if compile_network else 'f'}",
         f"mkdir -p {preprocessed} {results} {predictions}",
         (
             f"nnUNetv2_plan_and_preprocess -d {DATASET_ID} -c 2d --verify_dataset_integrity "
             f"-gpu_memory_target {gpu_memory_target} -overwrite_plans_name {plans}"
         ),
-        f"nnUNetv2_train {DATASET_ID} 2d {fold} -tr {trainer} -p {plans}",
+        f"nnUNet_n_proc_DA={workers} nnUNetv2_train {DATASET_ID} 2d {fold} "
+        f"-tr {trainer} -p {plans}",
         (
             f"nnUNetv2_predict -i {raw / DATASET_NAME / 'imagesTs'} -o {predictions} "
             f"-d {DATASET_ID} -c 2d -f {fold} -tr {trainer} -p {plans} --save_probabilities"
