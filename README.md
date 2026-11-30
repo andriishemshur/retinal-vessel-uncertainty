@@ -1,5 +1,12 @@
 # Retinal vessel segmentation under label scarcity — a 2026 re-evaluation
 
+**In short:** an audit of my own 2024 bachelor's thesis code, and the study
+rebuilt from scratch on the HRF fundus dataset. The pipeline covers U-Net and
+ResNet34 encoders, pseudo-label semi-supervised training with a control arm,
+MC Dropout and deep ensembles, temperature scaling, split conformal prediction
+and pixel-level referral to a human reviewer. Every comparison is paired across
+seeds and reported with its uncertainty. Research code, not for clinical use.
+
 In 2024 I wrote a bachelor's thesis on segmenting retinal vessels when almost no
 annotated data is available. It concluded that transfer learning from ImageNet
 gave a notable improvement — Dice 0.776 to 0.819 — and that semi-supervised
@@ -398,6 +405,6 @@ LoRA with gradient accumulation to fit.
 | 1 | Repository, splits, metrics, manifests | done |
 | 2 | Supervised arms, seed replicates, per-group analysis | done |
 | 3 | Semi-supervised, with the control arm that never existed | done |
-| 4 | nnU-Net baseline, SAM 2 zero-shot, MedSAM LoRA | running |
+| 4 | nnU-Net baseline, SAM 2 zero-shot, MedSAM LoRA | code in place, no results reported yet |
 | 5 | Calibration, conformal, referral | core done |
 | 6 | Model card, demo, packaging | in progress |
