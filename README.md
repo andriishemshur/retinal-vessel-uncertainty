@@ -16,9 +16,9 @@ Two years later I went back and audited my own code before trusting any of it.
 The audit is [`docs/audit-2024.md`](docs/audit-2024.md); this repository is the
 study rebuilt on top of it.
 
-**The headline result is what did not survive.** An external review of this
-work, followed by three diagnostics run in response, retired most of its
-conclusions:
+**The headline result is what did not survive.** I reviewed this work
+critically together with an AI model, then ran three diagnostics in response;
+together they retired most of its conclusions:
 
 | claim | status after the checks |
 |---|---|
