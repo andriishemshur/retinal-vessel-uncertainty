@@ -177,6 +177,32 @@ The thesis (p. 43) specifies MultiStepLR milestones at 20, 40 and 60 epochs;
 `3/train-with-pseudo.py:97` uses `milestones=[20, 30, 40]`. Whichever is correct,
 the written method does not describe the executed one.
 
+### S2-7. The thesis reports the final epoch; the code selects the best one
+
+The thesis (p. 36) states that "the model's performance was rigorously evaluated
+upon completion of the 100th epoch", and Table 3.1 is labelled *Performance
+metrics at the 100th epoch*. The code does something else: `test.py` loads
+`best_model_full_dice_ownmodel_new.pt`, the checkpoint saved at the lowest
+validation loss, which is almost never the last epoch.
+
+Unlike the other text-versus-code discrepancies, this one has a measured price.
+The 2026 rebuild trained the same architecture on the same data for the same 100
+epochs and logged whole-image validation Dice throughout:
+
+| epoch | train loss | val Dice |
+|---|---|---|
+| 34 | 0.1729 | **0.8144** |
+| 99 | 0.0873 | 0.7945 |
+
+Over those 65 epochs the training loss halved while validation Dice fell two
+points -- ordinary overfitting, caught only by checkpoint selection. So the two
+descriptions of the same experiment differ by roughly **2 points of Dice**, and
+a reader cannot tell from the thesis which number is on the page.
+
+This finding comes from measurement rather than from reading the source, and it
+is the reason the rebuild logs validation at a fixed interval and records the
+selected epoch in every manifest.
+
 ## Severity 3 — methodological weaknesses
 
 ### S3-1. Pseudo-labels are filtered by vessel density against a hand-picked reference set
@@ -275,6 +301,36 @@ Stated plainly, because the review above is otherwise one-sided:
    In 2024 this was incidental; the rebuild treats it as a deliberate
    distribution-shift axis, and it is a natural source for the OOD uncertainty
    experiment.
+
+## Reproducibility of the rebuild
+
+Stated here because it is the property the 2024 code most conspicuously lacked
+(S2-4) -- and stated with its limits, because the first version of this section
+overclaimed.
+
+Two independent runs of the rebuilt baseline produced identical results to four
+decimal places: the same selected epoch (34), the same validation Dice (0.8144),
+and the same test Dice, clDice and AUC-PR (0.8030 / 0.8115 / 0.8862). Seeding
+covers python, numpy, torch, CUDA and the DataLoader workers.
+
+However, a later arm with a byte-for-byte identical configuration -- verified by
+comparing the loaded config objects field by field -- reached 0.8072 rather than
+0.8030. Two runs agreeing is therefore not proof that the pipeline is
+deterministic, and this document should not have presented it as such.
+
+The likely cause is that `torch.backends.cudnn.deterministic` does not cover
+CUDA kernels which accumulate with `atomicAdd`, whose summation order varies
+between launches. The backward pass of bilinear upsampling is one of them, and
+this U-Net's decoder uses it at every stage; small differences then compound
+over a hundred epochs. `torch.use_deterministic_algorithms` has since been
+enabled, and the claim above will be re-tested by running one configuration
+three times rather than twice.
+
+Until that test is done, the honest statement is narrower: **the experiment is
+fully specified and re-runnable -- config, seed, split membership and commit are
+all recorded -- but bitwise determinism on GPU is not yet established.** The gap
+between those two claims is exactly the sort of thing this audit exists to
+catch, including in its own author.
 
 ## Method
 

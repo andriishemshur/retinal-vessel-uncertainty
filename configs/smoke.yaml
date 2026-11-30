@@ -1,0 +1,39 @@
+# A deliberately tiny run whose only purpose is to prove the pipeline works
+# end to end -- data loading, training, whole-image validation, test evaluation
+# and manifest writing -- in a couple of minutes.
+#
+# The numbers it produces are meaningless. Never report them.
+name: smoke
+seed: 0
+
+data:
+  root: ~/data/hrf
+  dataset: hrf
+  test_fraction: 0.3
+  val_fraction: 0.2
+  n_labeled: 3        # three training images is enough to exercise the loop
+  split_seed: 0
+
+model:
+  architecture: unet
+  base_channels: 8
+  depth: 3
+
+train:
+  patch_size: 256
+  batch_size: 2
+  grad_accum_steps: 1
+  epochs: 2
+  lr: 0.001
+  weight_decay: 0.0001
+  patches_per_image: 4
+  num_workers: 2
+  dice_weight: 0.5
+  amp: true
+  val_every: 1
+
+eval:
+  tile: 512
+  overlap: 0.0        # no blending needed for a smoke test; keeps it fast
+  threshold: 0.5        # starting point; overridden when tune_threshold is on
+  tune_threshold: true

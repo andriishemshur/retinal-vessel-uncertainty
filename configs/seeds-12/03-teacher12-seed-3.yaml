@@ -1,0 +1,45 @@
+# Ensemble-teacher member 3: the 12-label arm at a different init seed.
+#
+# These exist so a deep ensemble can generate the pseudo-labels instead of a
+# single model. The existing five seeds CANNOT be used for that: they were
+# trained on all 27 images, including the 15 this phase treats as unlabeled, so
+# their predictions would carry those images' real labels into the pseudo-labels
+# -- a leak that would inflate the result and be invisible in it.
+#
+# data.split_seed stays 0, so every member sees exactly the same 12 images.
+name: teacher12-seed-3
+seed: 3
+
+data:
+  root: ~/data/hrf
+  dataset: hrf
+  test_fraction: 0.3
+  val_fraction: 0.2
+  split_seed: 0
+  n_labeled: 12
+
+model:
+  architecture: unet
+  base_channels: 32
+  depth: 4
+  dropout: 0.0
+  pretrained: true
+
+train:
+  patch_size: 512
+  batch_size: 4
+  grad_accum_steps: 1
+  epochs: 100
+  lr: 0.001
+  weight_decay: 0.0001
+  patches_per_image: 10
+  num_workers: 4
+  dice_weight: 0.5
+  amp: true
+  val_every: 5
+
+eval:
+  tile: 512
+  overlap: 0.25
+  threshold: 0.5
+  tune_threshold: true

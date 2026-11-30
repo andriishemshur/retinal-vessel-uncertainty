@@ -1,0 +1,51 @@
+# THE CONTROL ARM. 12 labeled images, no unlabeled data, and otherwise identical
+# to every semi-supervised arm beside it -- same loss, learning rate, epoch
+# budget, validation split and seed.
+#
+# This is what the 2024 study did not have (finding S1-3). Without it, any
+# improvement from pseudo-labeling is confounded with simply training longer
+# under a different loss.
+#
+# It duplicates the earlier labels-12 arm on purpose: rerunning it here means the
+# whole comparison comes from one queue on one code state.
+#
+# Note what 'unlabeled' means in this phase: 15 HRF images whose annotations
+# exist and are deliberately withheld. Simulated scarcity, from the same camera
+# and population as the labeled 12 -- the easiest case a semi-supervised method
+# can be given. An external pool is a separate, harder experiment.
+name: ssl-control
+seed: 0
+
+data:
+  root: ~/data/hrf
+  dataset: hrf
+  test_fraction: 0.3
+  val_fraction: 0.2
+  split_seed: 0
+  n_labeled: 12
+
+model:
+  architecture: unet
+  base_channels: 32
+  depth: 4
+  dropout: 0.0
+  pretrained: true
+
+train:
+  patch_size: 512
+  batch_size: 4
+  grad_accum_steps: 1
+  epochs: 100
+  lr: 0.001
+  weight_decay: 0.0001
+  patches_per_image: 10
+  num_workers: 4
+  dice_weight: 0.5
+  amp: true
+  val_every: 5
+
+eval:
+  tile: 512
+  overlap: 0.25
+  threshold: 0.5
+  tune_threshold: true

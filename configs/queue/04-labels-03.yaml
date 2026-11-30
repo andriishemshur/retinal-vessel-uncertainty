@@ -1,0 +1,41 @@
+# Label-efficiency point: 3 labeled training images, stratified across the three clinical groups. Nested inside the larger budgets.
+#
+# Everything except the variable under study is identical across the queue:
+# same loss, learning rate, epoch budget, validation split and seed. Audit
+# finding S1-3 was a comparison that changed four things at once.
+name: labels-03
+seed: 0
+
+data:
+  root: ~/data/hrf
+  dataset: hrf
+  test_fraction: 0.3
+  val_fraction: 0.2
+  split_seed: 0
+  n_labeled: 3
+
+model:
+  architecture: unet
+  base_channels: 32
+  depth: 4
+  dropout: 0.0
+  pretrained: true
+
+train:
+  patch_size: 512
+  batch_size: 4
+  grad_accum_steps: 1
+  epochs: 100
+  lr: 0.001
+  weight_decay: 0.0001
+  patches_per_image: 10
+  num_workers: 4
+  dice_weight: 0.5
+  amp: true
+  val_every: 5
+
+eval:
+  tile: 512
+  overlap: 0.25
+  threshold: 0.5
+  tune_threshold: true
