@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -192,14 +193,14 @@ def perturbed_truth(truth: BoolArray, fov: BoolArray, mode: str) -> BoolArray:
     so a systematic bias in the target can cancel. What it does mean is that the
     *ranking* has to be shown to survive, rather than assumed to.
     """
-    mask = np.asarray(fov, dtype=bool)
-    base = np.asarray(truth, dtype=bool) & mask
+    mask: BoolArray = np.asarray(fov, dtype=bool)
+    base: BoolArray = np.asarray(truth, dtype=bool) & mask
     if mode == "as-is":
         return base
-    if mode == "grown":
-        return dilation(base, disk(1)) & mask
-    if mode == "shrunk":
-        return erosion(base, disk(1)) & mask
+    if mode in ("grown", "shrunk"):
+        op = dilation if mode == "grown" else erosion
+        changed: BoolArray = np.asarray(op(base, disk(1)), dtype=bool)
+        return changed & mask
     raise ValueError(f"unknown perturbation {mode!r}")
 
 
@@ -219,7 +220,7 @@ class FilterComposition:
 
 
 def filter_composition(
-    prob: FloatArray, truth: BoolArray, fov: BoolArray, *, keep: float
+    prob: npt.NDArray[np.floating[Any]], truth: BoolArray, fov: BoolArray, *, keep: float
 ) -> FilterComposition:
     """Diagnose a confidence filter by what it removes, not by what it scores.
 

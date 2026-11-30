@@ -150,7 +150,8 @@ def train(
     # The decision threshold is chosen on VALIDATION. Choosing it on the test set
     # would be tuning on test -- the exact mistake this project exists to avoid,
     # and the easiest one to make by accident, since the code path looks the same.
-    threshold, sweep = cfg.eval.threshold, []
+    threshold = cfg.eval.threshold
+    sweep: list[dict[str, float]] = []
     if cfg.eval.tune_threshold:
         val_predictions = predict_all(
             model,
@@ -313,7 +314,7 @@ def uncertainty(
         f"{passes} passes per image"
     )
 
-    from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
+    from rich.progress import BarColumn, Progress, TaskID, TextColumn, TimeElapsedColumn
 
     with Progress(
         TextColumn("[progress.description]{task.description}"),
@@ -322,7 +323,7 @@ def uncertainty(
         TimeElapsedColumn(),
         console=console,
     ) as progress:
-        tasks: dict[str, int] = {}
+        tasks: dict[str, TaskID] = {}
 
         def on_progress(stage: str, done: int, total: int) -> None:
             if stage not in tasks:

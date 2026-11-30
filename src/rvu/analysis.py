@@ -175,7 +175,7 @@ def group_gap(
         {"image_id": k, "group": groups[k], metric: float(np.mean(v))}
         for k, v in sorted(scores.items())
     ]
-    present = sorted({row["group"] for row in averaged})
+    present = sorted({str(row["group"]) for row in averaged})
     if reference not in present:
         raise ValueError(
             f"no images in group {reference!r}; this test set has {present}"

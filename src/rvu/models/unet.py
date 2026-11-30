@@ -38,7 +38,8 @@ class DoubleConv(nn.Module):
         )
 
     def forward(self, x: Tensor) -> Tensor:
-        return self.block(x)
+        out: Tensor = self.block(x)
+        return out
 
 
 class Down(nn.Module):
@@ -50,7 +51,8 @@ class Down(nn.Module):
         self.conv = DoubleConv(in_channels, out_channels)
 
     def forward(self, x: Tensor) -> Tensor:
-        return self.conv(self.pool(x))
+        out: Tensor = self.conv(self.pool(x))
+        return out
 
 
 class Up(nn.Module):
@@ -70,7 +72,8 @@ class Up(nn.Module):
         diff_x = skip.shape[-1] - x.shape[-1]
         if diff_y or diff_x:
             x = F.pad(x, [diff_x // 2, diff_x - diff_x // 2, diff_y // 2, diff_y - diff_y // 2])
-        return self.conv(torch.cat([skip, x], dim=1))
+        out: Tensor = self.conv(torch.cat([skip, x], dim=1))
+        return out
 
 
 class UNet(nn.Module):

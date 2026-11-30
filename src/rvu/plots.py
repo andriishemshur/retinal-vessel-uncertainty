@@ -17,6 +17,7 @@ matplotlib.use("Agg")  # no display on the training machine
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.axes import Axes
 
 from rvu.uncertainty.calibration import ReliabilityCurve
 from rvu.uncertainty.referral import ReferralPoint
@@ -28,7 +29,7 @@ SURFACE = "#fcfcfb"
 DASHES = ((), (6, 2), (1, 2))
 
 
-def _style(ax: plt.Axes) -> None:
+def _style(ax: Axes) -> None:
     """Recessive axes and grid: the data is the only assertive thing on the page."""
     ax.set_facecolor(SURFACE)
     ax.grid(True, color=MUTED, alpha=0.18, linewidth=0.8)

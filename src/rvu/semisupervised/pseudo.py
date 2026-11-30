@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -69,7 +70,7 @@ def confidence_mask(
 
 
 def confidence_quantile_mask(
-    prob: FloatArray, fov: BoolArray, *, keep: float
+    prob: npt.NDArray[np.floating[Any]], fov: BoolArray, *, keep: float
 ) -> BoolArray:
     """Keep the most confident `keep` share of in-FOV pixels, per image.
 

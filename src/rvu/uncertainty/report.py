@@ -162,7 +162,7 @@ def build_report(
     band = calibrate(val_scaled, flat_truth, alpha=alpha)
     report_progress("fitting temperature", 1, 1)
 
-    figures = {
+    figures: dict[str, Any] = {
         "reliability": {
             "uncalibrated": reliability_curve(flat_prob, flat_truth),
             "after scaling": reliability_curve(val_scaled, flat_truth),

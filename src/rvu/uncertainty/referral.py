@@ -51,7 +51,7 @@ def image_uncertainty(prob: FloatArray, fov: BoolArray) -> float:
 
 
 def referral_curve(
-    quality: Sequence[float], uncertainty: Sequence[float]
+    quality: npt.ArrayLike, uncertainty: npt.ArrayLike
 ) -> list[ReferralPoint]:
     """Quality of the retained set as the most uncertain images are referred away.
 
@@ -151,7 +151,7 @@ def referral_significance(
     }
 
 
-def oracle_curve(quality: Sequence[float]) -> list[ReferralPoint]:
+def oracle_curve(quality: npt.ArrayLike) -> list[ReferralPoint]:
     """The best any uncertainty estimate could do: refer the genuinely worst images.
 
     This needs ground truth, so it is not a method -- it is the ceiling. Reporting

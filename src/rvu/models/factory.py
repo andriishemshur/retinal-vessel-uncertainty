@@ -21,6 +21,8 @@ is fine-tuned, so it adapts.
 
 from __future__ import annotations
 
+from typing import cast
+
 from torch import nn
 
 from rvu.config import ModelConfig
@@ -52,7 +54,7 @@ def build_model(config: ModelConfig) -> nn.Module:
         )
         if config.dropout > 0.0:
             model.segmentation_head = nn.Sequential(
-                nn.Dropout2d(config.dropout), model.segmentation_head
+                nn.Dropout2d(config.dropout), cast(nn.Module, model.segmentation_head)
             )
         return model
 
